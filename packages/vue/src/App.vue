@@ -1,0 +1,649 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import MermaidDiagram from './MermaidDiagram.vue';
+import { serialize, toPositioned, type DiagramIR, type NodeShape, type Theme } from '@mermaid2/core';
+
+const SAMPLES = {
+  flowchart: `flowchart TD
+  A[Welcome back] --> B{Choose a path}
+  B -->|Create| C(New diagram)
+  B -->|Explore| D(Templates)
+  C --> E[Share with your team]
+  D --> E`,
+  sequence: `sequenceDiagram
+  participant U as Designer
+  participant M as Mermaid v2
+  participant T as Team
+  U->>M: Describe a system
+  M-->>U: Render instantly
+  U->>T: Share diagram
+  T-->>U: Looks brilliant`,
+  workflow: `flowchart LR
+  A(New request) --> B{Approved?}
+  B -->|Yes| C[In progress]
+  B -->|Needs work| D[Revise brief]
+  D --> B
+  C --> E(Shipped)`,
+  architecture: `flowchart TB
+  UI[Web application] --> API(API gateway)
+  API --> AUTH{Identity}
+  API --> DATA[Data layer]
+  AUTH --> DATA
+  DATA --> JOBS(Background jobs)`,
+  onboarding: `flowchart LR
+  A(Welcome) --> B[Create profile]
+  B --> C{Team or solo?}
+  C -->|Team| D[Invite teammates]
+  C -->|Solo| E[Create first project]
+  D --> E
+  E --> F(Ready to go)`,
+  incident: `sequenceDiagram
+  participant M as Monitor
+  participant O as On-call
+  participant S as Service
+  M->>O: Alert triggered
+  O->>S: Check health
+  S-->>O: Error details
+  O->>S: Deploy fix
+  S-->>M: Healthy`,
+  checkout: `flowchart TD
+  A[Shopping cart] --> B{Signed in?}
+  B -->|No| C(Login or guest)
+  B -->|Yes| D[Delivery details]
+  C --> D
+  D --> E[Payment]
+  E --> F{Payment accepted?}
+  F -->|Yes| G(Order confirmed)
+  F -->|No| E`,
+  deployment: `flowchart LR
+  A[Commit] --> B[Build]
+  B --> C{Tests pass?}
+  C -->|No| D[Fix issues]
+  D --> A
+  C -->|Yes| E[Deploy staging]
+  E --> F{Approve?}
+  F -->|Yes| G(Production)`,
+  support: `sequenceDiagram
+  participant C as Customer
+  participant B as Support bot
+  participant A as Agent
+  C->>B: Ask a question
+  B-->>C: Suggested answer
+  C->>B: Need more help
+  B->>A: Escalate context
+  A-->>C: Resolve request`,
+  decision: `flowchart TD
+  A(New idea) --> B{Customer value?}
+  B -->|Low| C(Park it)
+  B -->|High| D{Effort level?}
+  D -->|Small| E(Build now)
+  D -->|Large| F[Plan discovery]
+  F --> G{Validated?}
+  G -->|Yes| E
+  G -->|No| C`,
+};
+
+const code = ref(SAMPLES.flowchart);
+const mode = ref<'local' | 'service'>('local');
+const zoom = ref(100);
+const activeSample = ref<keyof typeof SAMPLES>('flowchart');
+const copied = ref(false);
+const preview = ref<InstanceType<typeof MermaidDiagram>>();
+const lineCount = computed(() => code.value.split('\n').length);
+const toolbarOpen = ref(false);
+type ComponentKind = 'process' | 'decision' | 'terminal' | 'data' | 'note' | 'document' | 'subroutine' | 'input' | 'junction' | 'group';
+type CanvasItem = { id: number; kind: ComponentKind; label: string; x: number; y: number };
+type PortSide = 'top' | 'right' | 'bottom' | 'left';
+type CanvasEdge = { id: number; from: number; fromSide: PortSide; to: number; toSide: PortSide; controlX?: number; controlY?: number };
+const componentTypes: { kind: ComponentKind; label: string; glyph: string }[] = [
+  { kind: 'process', label: 'Process', glyph: '□' },
+  { kind: 'decision', label: 'Decision', glyph: '◇' },
+  { kind: 'terminal', label: 'Start / end', glyph: '◉' },
+  { kind: 'data', label: 'Data', glyph: '▱' },
+  { kind: 'note', label: 'Note', glyph: '▤' },
+  { kind: 'document', label: 'Document', glyph: '▧' },
+  { kind: 'subroutine', label: 'Subroutine', glyph: '▣' },
+  { kind: 'input', label: 'Input', glyph: '▱' },
+  { kind: 'junction', label: 'Junction', glyph: '●' },
+  { kind: 'group', label: 'Group', glyph: '▢' },
+];
+const canvasItems = ref<CanvasItem[]>([]);
+const canvasEdges = ref<CanvasEdge[]>([]);
+const connectionDraft = ref<{ from: number; fromSide: PortSide; x: number; y: number } | null>(null);
+let nextItemId = 1;
+let nextEdgeId = 1;
+let dragState: { id: number; grabX: number; grabY: number; canvas: HTMLElement } | null = null;
+let edgeDragId: number | null = null;
+const visualCanvas = ref(true);
+
+/* ---- LHS navigation + Config panel state (wires the previously-dead controls) ---- */
+const view = ref<'editor' | 'templates' | 'diagrams'>('editor');
+const navItems = [
+  { id: 'editor', icon: '◇', label: 'Editor' },
+  { id: 'templates', icon: '▦', label: 'Templates' },
+  { id: 'diagrams', icon: '⌁', label: 'My diagrams' },
+] as const;
+
+const editorTab = ref<'code' | 'config' | 'assist'>('code');
+
+/* ---- AI assist (provider-agnostic: talks to render-service /ai/generate) ---- */
+const AI_BASE = 'http://localhost:5191';
+type ChatMsg = { role: 'user' | 'assistant'; text: string; code?: string; ok?: boolean };
+const chat = ref<ChatMsg[]>([]);
+const aiPrompt = ref('');
+const aiBusy = ref(false);
+const aiSuggestions = ['Draw an OAuth login flow', 'A CI/CD pipeline as a flowchart', 'Sequence: user checks out a cart'];
+
+async function askAi(text?: string) {
+  const prompt = (text ?? aiPrompt.value).trim();
+  if (!prompt || aiBusy.value) return;
+  chat.value.push({ role: 'user', text: prompt });
+  aiPrompt.value = '';
+  aiBusy.value = true;
+  try {
+    const res = await fetch(`${AI_BASE}/ai/generate`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ prompt, currentCode: code.value }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      chat.value.push({ role: 'assistant', text: data.hint ?? data.error ?? `Request failed (${res.status})` });
+    } else {
+      chat.value.push({
+        role: 'assistant',
+        text: data.valid ? 'Here’s a diagram — insert it to edit on the canvas.' : `Generated, but it has a syntax issue: ${data.error}`,
+        code: data.code,
+        ok: data.valid,
+      });
+    }
+  } catch (e) {
+    chat.value.push({ role: 'assistant', text: `Couldn’t reach the AI service on ${AI_BASE}. ${(e as Error).message}` });
+  } finally {
+    aiBusy.value = false;
+  }
+}
+
+async function insertFromChat(c: string) {
+  visualCanvas.value = false;
+  code.value = c;
+  editorTab.value = 'code';
+  await syncCodeToCanvas();
+}
+// Config drives the actual engine: layout swaps the LayoutEngine, theme swaps render tokens.
+const layoutChoice = ref<'auto' | 'layered' | 'elk'>('auto');
+const layoutOptions = [
+  { id: 'auto', label: 'Auto', hint: "Plugin's preferred layout" },
+  { id: 'elk', label: 'ELK', hint: 'Orthogonal graph routing' },
+  { id: 'layered', label: 'Layered', hint: 'Built-in, zero-dependency' },
+] as const;
+
+const FONT = 'Manrope, ui-sans-serif, system-ui, sans-serif';
+const THEMES: Record<string, Theme> = {
+  aurora: { background: '#ffffff', nodeFill: '#f2f7ff', nodeStroke: '#5b6df6', nodeText: '#20304f', edgeStroke: '#71849d', edgeText: '#40526b', fontFamily: FONT, fontSize: 13, strokeWidth: 1.5, cornerRadius: 10 },
+  midnight: { background: '#0f172a', nodeFill: '#1e293b', nodeStroke: '#38bdf8', nodeText: '#e2e8f0', edgeStroke: '#64748b', edgeText: '#cbd5e1', fontFamily: FONT, fontSize: 13, strokeWidth: 1.5, cornerRadius: 10 },
+  forest: { background: '#f0fdf4', nodeFill: '#dcfce7', nodeStroke: '#16a34a', nodeText: '#14532d', edgeStroke: '#4d7c0f', edgeText: '#3f6212', fontFamily: FONT, fontSize: 13, strokeWidth: 1.5, cornerRadius: 10 },
+  sunset: { background: '#fff7ed', nodeFill: '#ffedd5', nodeStroke: '#ea580c', nodeText: '#7c2d12', edgeStroke: '#9a3412', edgeText: '#7c2d12', fontFamily: FONT, fontSize: 13, strokeWidth: 1.5, cornerRadius: 10 },
+};
+const themeChoice = ref<keyof typeof THEMES>('aurora');
+const themeObject = computed(() => THEMES[themeChoice.value]);
+
+const TEMPLATE_META: Record<keyof typeof SAMPLES, { title: string; type: string }> = {
+  flowchart: { title: 'User journey', type: 'Flowchart' },
+  sequence: { title: 'Team handoff', type: 'Sequence' },
+  workflow: { title: 'Release workflow', type: 'Workflow' },
+  architecture: { title: 'System map', type: 'Architecture' },
+  onboarding: { title: 'User onboarding', type: 'Product flow' },
+  incident: { title: 'Incident response', type: 'Sequence' },
+  checkout: { title: 'Checkout journey', type: 'Commerce flow' },
+  deployment: { title: 'Deployment pipeline', type: 'Engineering workflow' },
+  support: { title: 'Support escalation', type: 'Sequence' },
+  decision: { title: 'Idea prioritisation', type: 'Decision tree' },
+};
+
+const savedDiagrams = ref<{ id: number; name: string; type: string; code: string }[]>([]);
+let savedId = 1;
+function saveCurrent() {
+  const meta = TEMPLATE_META[activeSample.value];
+  savedDiagrams.value.unshift({ id: savedId++, name: meta.title, type: meta.type, code: code.value });
+}
+function openTemplate(name: keyof typeof SAMPLES) {
+  loadSample(name);
+  view.value = 'editor';
+  editorTab.value = 'code';
+}
+async function openSaved(d: { code: string }) {
+  code.value = d.code;
+  view.value = 'editor';
+  editorTab.value = 'code';
+  await syncCodeToCanvas();
+}
+
+async function loadSample(name: keyof typeof SAMPLES) {
+  activeSample.value = name;
+  code.value = SAMPLES[name];
+  zoom.value = 100;
+  await syncCodeToCanvas();
+}
+
+async function syncCodeToCanvas() {
+  try {
+    const graph = await toPositioned(code.value);
+    const idMap = new Map<string, number>();
+    beginProgrammaticCanvas(); // this rebuild must NOT trigger canvas -> code
+    canvasItems.value = graph.nodes.map((node) => {
+      const id = nextItemId++;
+      idMap.set(node.id, id);
+      const kind: ComponentKind = node.shape === 'diamond' ? 'decision' : node.shape === 'round' || node.shape === 'stadium' ? 'terminal' : 'process';
+      return { id, kind, label: node.label, x: node.x + 70, y: node.y + 64 };
+    });
+    canvasEdges.value = graph.edges.flatMap((edge) => {
+      const from = idMap.get(edge.from), to = idMap.get(edge.to);
+      if (!from || !to) return [];
+      const fromItem = canvasItems.value.find((item) => item.id === from)!;
+      const toItem = canvasItems.value.find((item) => item.id === to)!;
+      const dx = toItem.x - fromItem.x, dy = toItem.y - fromItem.y;
+      const horizontal = Math.abs(dx) > Math.abs(dy);
+      return [{ id: nextEdgeId++, from, fromSide: horizontal ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'bottom' : 'top'), to, toSide: horizontal ? (dx > 0 ? 'left' : 'right') : (dy > 0 ? 'top' : 'bottom') } as CanvasEdge];
+    });
+    visualCanvas.value = true;
+  } catch {
+    visualCanvas.value = false;
+  }
+}
+
+// ---- Canvas -> code (the "draw a diagram, get Mermaid" direction) ----
+// Pure + deterministic: the canvas graph maps to DiagramIR, and core.serialize()
+// turns that IR back into Mermaid text. No AI involved.
+const KIND_TO_SHAPE: Record<ComponentKind, NodeShape> = {
+  process: 'rect', decision: 'diamond', terminal: 'stadium', junction: 'circle',
+  data: 'rect', note: 'rect', document: 'rect', subroutine: 'rect', input: 'rect', group: 'rect',
+};
+
+function canvasToIR(): DiagramIR {
+  const idFor = (n: number) => `n${n}`;
+  return {
+    type: 'flowchart',
+    direction: 'TD',
+    nodes: canvasItems.value.map((it) => ({ id: idFor(it.id), label: it.label, shape: KIND_TO_SHAPE[it.kind] })),
+    edges: canvasEdges.value.map((e) => ({ from: idFor(e.from), to: idFor(e.to) })),
+  };
+}
+
+// When the canvas is the active surface, regenerate the left-hand code on every
+// structural change (add / connect / move / delete). The guard below makes sure the
+// REVERSE rebuild (code -> canvas, in syncCodeToCanvas) doesn't bounce back and
+// overwrite hand-written sample code — only genuine drawing actions regenerate code.
+let applyingCodeToCanvas = false;
+function beginProgrammaticCanvas() {
+  applyingCodeToCanvas = true;
+  nextTick(() => { applyingCodeToCanvas = false; });
+}
+function syncCanvasToCode() {
+  if (!visualCanvas.value || !canvasItems.value.length) return;
+  code.value = serialize(canvasToIR());
+}
+watch([canvasItems, canvasEdges], () => {
+  if (applyingCodeToCanvas) return;
+  syncCanvasToCode();
+}, { deep: true });
+
+async function copyCode() {
+  await navigator.clipboard.writeText(code.value);
+  copied.value = true;
+  window.setTimeout(() => (copied.value = false), 1400);
+}
+
+function setZoom(value: number) {
+  zoom.value = Math.min(160, Math.max(60, value));
+}
+
+function addComponent(kind: ComponentKind, x = 90 + canvasItems.value.length * 18, y = 85 + canvasItems.value.length * 16) {
+  const item = componentTypes.find((entry) => entry.kind === kind)!;
+  canvasItems.value.push({ id: nextItemId++, kind, label: item.label, x, y });
+}
+function startPaletteDrag(event: DragEvent, kind: ComponentKind) {
+  event.dataTransfer?.setData('application/mermaid-component', kind);
+}
+function dropComponent(event: DragEvent) {
+  const kind = event.dataTransfer?.getData('application/mermaid-component') as ComponentKind;
+  if (!componentTypes.some((item) => item.kind === kind)) return;
+  const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  addComponent(kind, event.clientX - box.left - 60, event.clientY - box.top - 24);
+}
+function startMove(event: PointerEvent, item: CanvasItem) {
+  const canvas = (event.currentTarget as HTMLElement).parentElement!;
+  const box = canvas.getBoundingClientRect();
+  dragState = { id: item.id, grabX: event.clientX - box.left - item.x, grabY: event.clientY - box.top - item.y, canvas };
+  (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+}
+function moveItem(event: PointerEvent) {
+  if (connectionDraft.value) {
+    const canvas = event.currentTarget as HTMLElement;
+    const box = canvas.getBoundingClientRect();
+    connectionDraft.value.x = event.clientX - box.left;
+    connectionDraft.value.y = event.clientY - box.top;
+    return;
+  }
+  if (edgeDragId !== null) {
+    const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    const edge = canvasEdges.value.find((item) => item.id === edgeDragId);
+    if (edge) { edge.controlX = event.clientX - box.left; edge.controlY = event.clientY - box.top; }
+    return;
+  }
+  if (!dragState) return;
+  const box = dragState.canvas.getBoundingClientRect();
+  const item = canvasItems.value.find((entry) => entry.id === dragState!.id);
+  if (!item) return;
+  item.x = Math.max(8, Math.min(box.width - 132, event.clientX - box.left - dragState.grabX));
+  item.y = Math.max(8, Math.min(box.height - 55, event.clientY - box.top - dragState.grabY));
+}
+function endMove() { dragState = null; edgeDragId = null; connectionDraft.value = null; }
+
+function portPoint(item: CanvasItem, side: PortSide) {
+  if (side === 'top') return { x: item.x + 62, y: item.y };
+  if (side === 'right') return { x: item.x + 124, y: item.y + 22 };
+  if (side === 'bottom') return { x: item.x + 62, y: item.y + 44 };
+  return { x: item.x, y: item.y + 22 };
+}
+function startConnection(event: PointerEvent, item: CanvasItem, side: PortSide) {
+  event.stopPropagation();
+  const point = portPoint(item, side);
+  connectionDraft.value = { from: item.id, fromSide: side, ...point };
+}
+function finishConnection(event: PointerEvent, target: CanvasItem, targetSide: PortSide) {
+  event.stopPropagation();
+  const draft = connectionDraft.value;
+  if (draft && draft.from !== target.id) {
+    const duplicate = canvasEdges.value.some((edge) => edge.from === draft.from && edge.fromSide === draft.fromSide && edge.to === target.id && edge.toSide === targetSide);
+    if (!duplicate) canvasEdges.value.push({ id: nextEdgeId++, from: draft.from, fromSide: draft.fromSide, to: target.id, toSide: targetSide });
+  }
+  connectionDraft.value = null;
+}
+function connectorPath(from: { x: number; y: number }, to: { x: number; y: number }, fromSide: PortSide = 'right', toSide: PortSide = 'left') {
+  const distance = Math.max(42, Math.hypot(to.x - from.x, to.y - from.y) * .42);
+  const vector = (side: PortSide) => side === 'top' ? [0, -distance] : side === 'right' ? [distance, 0] : side === 'bottom' ? [0, distance] : [-distance, 0];
+  const a = vector(fromSide), b = vector(toSide);
+  return `M ${from.x} ${from.y} C ${from.x + a[0]} ${from.y + a[1]}, ${to.x + b[0]} ${to.y + b[1]}, ${to.x} ${to.y}`;
+}
+function edgePath(edge: CanvasEdge) {
+  const from = canvasItems.value.find((item) => item.id === edge.from);
+  const to = canvasItems.value.find((item) => item.id === edge.to);
+  if (!from || !to) return '';
+  const a = portPoint(from, edge.fromSide), b = portPoint(to, edge.toSide);
+  return edge.controlX !== undefined && edge.controlY !== undefined
+    ? `M ${a.x} ${a.y} Q ${edge.controlX} ${edge.controlY} ${b.x} ${b.y}`
+    : connectorPath(a, b, edge.fromSide, edge.toSide);
+}
+function draftPath() {
+  const draft = connectionDraft.value;
+  const from = draft && canvasItems.value.find((item) => item.id === draft.from);
+  return draft && from ? connectorPath(portPoint(from, draft.fromSide), { x: draft.x, y: draft.y }, draft.fromSide, 'left') : '';
+}
+function edgeMidpoint(edge: CanvasEdge) {
+  const from = canvasItems.value.find((item) => item.id === edge.from)!;
+  const to = canvasItems.value.find((item) => item.id === edge.to)!;
+  const a = portPoint(from, edge.fromSide), b = portPoint(to, edge.toSide);
+  return { x: edge.controlX ?? (a.x + b.x) / 2, y: edge.controlY ?? (a.y + b.y) / 2 };
+}
+function startEdgeMove(event: PointerEvent, edge: CanvasEdge) {
+  event.stopPropagation();
+  edgeDragId = edge.id;
+  (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+}
+function removeItem(id: number) {
+  canvasItems.value = canvasItems.value.filter((item) => item.id !== id);
+  canvasEdges.value = canvasEdges.value.filter((edge) => edge.from !== id && edge.to !== id);
+}
+function cloneItem(item: CanvasItem) {
+  canvasItems.value.push({ ...item, id: nextItemId++, label: `${item.label} copy`, x: item.x + 28, y: item.y + 28 });
+}
+function clearCanvas() { canvasItems.value = []; canvasEdges.value = []; connectionDraft.value = null; }
+onMounted(syncCodeToCanvas);
+</script>
+
+<template>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="#" aria-label="Mermaid home">
+        <span class="brand-mark"><i></i><i></i><i></i></span>
+        <span>mermaid <em>v2</em><span class="brand-dot">.</span></span>
+      </a>
+
+      <nav class="primary-nav" aria-label="Main navigation">
+        <button v-for="item in navItems" :key="item.id" :class="['nav-item', { active: view === item.id }]" @click="view = item.id">
+          <span class="icon">{{ item.icon }}</span><span>{{ item.label }}</span>
+        </button>
+      </nav>
+
+      <div class="library">
+        <p class="eyebrow">Quick start</p>
+        <button :class="['file-item', { active: activeSample === 'flowchart' }]" @click="loadSample('flowchart')">
+          <span class="file-icon flow">↗</span><span><strong>User journey</strong><small>Flowchart</small></span>
+        </button>
+        <button :class="['file-item', { active: activeSample === 'sequence' }]" @click="loadSample('sequence')">
+          <span class="file-icon sequence">≋</span><span><strong>Team handoff</strong><small>Sequence</small></span>
+        </button>
+        <button :class="['file-item', { active: activeSample === 'workflow' }]" @click="loadSample('workflow')">
+          <span class="file-icon workflow">⇢</span><span><strong>Release workflow</strong><small>Workflow</small></span>
+        </button>
+        <button :class="['file-item', { active: activeSample === 'architecture' }]" @click="loadSample('architecture')">
+          <span class="file-icon architecture">⌘</span><span><strong>System map</strong><small>Architecture</small></span>
+        </button>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="upgrade-card">
+          <span class="sparkle">✦</span>
+          <strong>Mermaid v2</strong>
+          <p>A faster, more expressive way to map your thinking.</p>
+          <button>See what’s new <span>→</span></button>
+        </div>
+        <button class="profile"><span class="avatar">KS</span><span><strong>Workspace</strong><small>Personal project</small></span><span class="more">•••</span></button>
+      </div>
+    </aside>
+
+    <main class="workspace">
+      <header class="topbar">
+        <div class="document-title">
+          <span class="doc-icon">↗</span>
+          <div><p>User journey</p><span><i></i> Saved just now</span></div>
+        </div>
+        <div class="top-actions">
+          <label class="mode-select">
+            <span class="live-dot"></span>
+            <select v-model="mode" aria-label="Render mode">
+              <option value="local">Local engine</option>
+              <option value="service">Render service</option>
+            </select>
+          </label>
+          <button class="icon-button" title="Copy source" @click="copyCode">{{ copied ? '✓' : '⌘' }}</button>
+          <button class="share-button" @click="preview?.downloadSvg()"><span>↓</span> Export SVG</button>
+        </div>
+      </header>
+
+      <section class="studio">
+        <div class="pane editor-pane">
+          <div class="pane-header">
+            <div class="pane-tabs">
+              <button :class="{ active: editorTab === 'code' }" @click="editorTab = 'code'">Code</button>
+              <button :class="{ active: editorTab === 'config' }" @click="editorTab = 'config'">Config</button>
+              <button :class="{ active: editorTab === 'assist' }" @click="editorTab = 'assist'">Assist <span class="ai-pill">AI</span></button>
+            </div>
+            <span class="language"><i></i> Mermaid</span>
+          </div>
+          <div v-if="editorTab === 'config'" class="config-panel">
+            <div class="config-group">
+              <p class="config-label">Layout engine</p>
+              <p class="config-help">Swappable <code>LayoutEngine</code> — same diagram, different geometry.</p>
+              <div class="seg">
+                <button v-for="opt in layoutOptions" :key="opt.id" :class="{ active: layoutChoice === opt.id }" @click="layoutChoice = opt.id" :title="opt.hint">{{ opt.label }}</button>
+              </div>
+            </div>
+            <div class="config-group">
+              <p class="config-label">Theme</p>
+              <p class="config-help">Typed design tokens passed to the renderer.</p>
+              <div class="swatches">
+                <button v-for="(t, name) in THEMES" :key="name" :class="['swatch', { active: themeChoice === name }]" @click="themeChoice = name" :title="String(name)" :style="{ background: t.nodeFill, borderColor: t.nodeStroke }">
+                  <span :style="{ background: t.nodeStroke }"></span>{{ name }}
+                </button>
+              </div>
+            </div>
+            <div class="config-group">
+              <p class="config-label">Render mode</p>
+              <p class="config-help">Local engine, or via the .NET → Node render service.</p>
+              <div class="seg">
+                <button :class="{ active: mode === 'local' }" @click="mode = 'local'">Local</button>
+                <button :class="{ active: mode === 'service' }" @click="mode = 'service'">Service</button>
+              </div>
+            </div>
+          </div>
+          <div v-else-if="editorTab === 'assist'" class="assist-panel">
+            <div class="chat-scroll">
+              <div v-if="!chat.length" class="chat-empty">
+                <p class="chat-empty-title">Describe a diagram in plain English</p>
+                <p class="chat-empty-sub">Any OpenAI-compatible model — OpenAI, OpenRouter, or local Ollama. Output is validated by the engine before it lands.</p>
+                <div class="chat-suggest">
+                  <button v-for="s in aiSuggestions" :key="s" @click="askAi(s)">{{ s }}</button>
+                </div>
+              </div>
+              <div v-for="(m, i) in chat" :key="i" :class="['chat-msg', m.role]">
+                <div class="bubble">
+                  <p>{{ m.text }}</p>
+                  <div v-if="m.code" class="chat-code">
+                    <pre>{{ m.code }}</pre>
+                    <button class="insert-btn" @click="insertFromChat(m.code)">{{ m.ok === false ? 'Insert anyway' : 'Insert into editor' }} →</button>
+                  </div>
+                </div>
+              </div>
+              <div v-if="aiBusy" class="chat-msg assistant"><div class="bubble thinking"><span></span><span></span><span></span></div></div>
+            </div>
+            <form class="chat-input" @submit.prevent="askAi()">
+              <input v-model="aiPrompt" :disabled="aiBusy" placeholder="e.g. sketch a password reset flow" />
+              <button type="submit" :disabled="aiBusy || !aiPrompt.trim()">Send</button>
+            </form>
+          </div>
+          <div v-else class="code-editor">
+            <div class="line-numbers" aria-hidden="true"><span v-for="line in lineCount" :key="line">{{ line }}</span></div>
+            <textarea v-model="code" spellcheck="false" aria-label="Mermaid code editor" />
+          </div>
+          <footer class="editor-footer">
+            <span><i class="status-dot"></i> Syntax valid</span>
+            <span>{{ lineCount }} lines</span>
+          </footer>
+        </div>
+
+        <div class="pane preview-pane">
+          <div class="pane-header preview-header">
+            <div class="preview-title"><strong>Preview</strong><span>Live</span><button :class="['toolbar-trigger', { active: toolbarOpen }]" @click="toolbarOpen = !toolbarOpen"><b>⊞</b> Toolbar <small>{{ toolbarOpen ? 'Hide' : 'Show' }}</small></button></div>
+            <div class="view-actions">
+              <button title="Zoom out" @click="setZoom(zoom - 10)">−</button>
+              <button class="zoom-value" @click="setZoom(100)">{{ zoom }}%</button>
+              <button title="Zoom in" @click="setZoom(zoom + 10)">＋</button>
+              <i></i>
+              <button title="Download SVG" @click="preview?.downloadSvg()">↓</button>
+            </div>
+          </div>
+          <Transition name="toolbar">
+            <div v-if="toolbarOpen" class="component-toolbar">
+              <div class="toolbar-label"><span>Toolbar</span><small>Place shapes, then drag between ports</small></div>
+              <button v-for="component in componentTypes" :key="component.kind" draggable="true" @dragstart="startPaletteDrag($event, component.kind)" @click="addComponent(component.kind)">
+                <span :class="['component-glyph', component.kind]">{{ component.glyph }}</span>{{ component.label }}
+              </button>
+              <button class="sync-board" title="Rebuild the editable canvas from the Mermaid code" @click="syncCodeToCanvas">↻ Sync code</button>
+              <button class="clear-board" :disabled="!canvasItems.length" @click="clearCanvas">Clear</button>
+            </div>
+          </Transition>
+          <div class="canvas-wrap" @dragover.prevent @drop="dropComponent" @pointermove="moveItem" @pointerup="endMove" @pointercancel="endMove">
+            <div class="canvas-grid"></div>
+            <MermaidDiagram ref="preview" :class="{ 'source-diagram-hidden': visualCanvas }" :code="code" :mode="mode" :zoom="zoom" :layout="layoutChoice" :theme="themeObject" />
+            <div v-if="visualCanvas && !canvasItems.length" class="empty-canvas"><span>⊞</span><strong>Your canvas is ready</strong><small>Choose a shape from the Toolbar or sync from code.</small></div>
+            <svg class="connection-layer" aria-hidden="true">
+              <defs><marker id="canvas-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" /></marker></defs>
+              <g v-for="edge in canvasEdges" :key="edge.id" class="connection">
+                <path class="connection-hit" :d="edgePath(edge)" />
+                <path class="connection-line" :d="edgePath(edge)" marker-end="url(#canvas-arrow)" />
+              </g>
+              <path v-if="connectionDraft" class="connection-line draft" :d="draftPath()" />
+            </svg>
+            <div v-for="edge in canvasEdges" :key="`control-${edge.id}`" class="edge-controls" :style="{ left: `${edgeMidpoint(edge).x}px`, top: `${edgeMidpoint(edge).y}px` }">
+              <button class="edge-move" title="Drag to reshape connector" @pointerdown="startEdgeMove($event, edge)">●</button>
+              <button class="edge-remove" title="Remove connector" @pointerdown.stop @click="canvasEdges = canvasEdges.filter((item) => item.id !== edge.id)">×</button>
+            </div>
+            <div v-for="item in canvasItems" :key="item.id" :class="['canvas-component', item.kind]" :style="{ left: `${item.x}px`, top: `${item.y}px` }" @pointerdown="startMove($event, item)">
+              <button v-for="side in (['top', 'right', 'bottom', 'left'] as PortSide[])" :key="side" :class="['connector-port', side]" :title="`Draw connector from ${side}`" @pointerdown="startConnection($event, item, side)" @pointerup="finishConnection($event, item, side)"><i></i></button>
+              <span class="drag-handle">⠿</span><span>{{ item.label }}</span><button class="node-clone" title="Clone component" @pointerdown.stop @click="cloneItem(item)">⧉</button><button class="node-remove" title="Remove" @pointerdown.stop @click="removeItem(item.id)">×</button>
+            </div>
+            <div class="canvas-badge"><span>✦</span> Powered by Mermaid v2</div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <Transition name="sheet">
+      <div v-if="view !== 'editor'" class="overlay" @click.self="view = 'editor'">
+        <div class="sheet">
+          <header class="sheet-head">
+            <div>
+              <h2>{{ view === 'templates' ? 'Templates' : 'My diagrams' }}</h2>
+              <p>{{ view === 'templates' ? 'Starter diagrams — click to open in the editor.' : 'Diagrams you saved this session.' }}</p>
+            </div>
+            <div class="sheet-actions">
+              <button v-if="view === 'diagrams'" class="ghost" @click="saveCurrent">＋ Save current</button>
+              <button class="close" @click="view = 'editor'">×</button>
+            </div>
+          </header>
+
+          <div v-if="view === 'templates'" class="template-grid">
+            <button v-for="(meta, name) in TEMPLATE_META" :key="name" class="template-card" @click="openTemplate(name)">
+              <div class="template-thumb"><MermaidDiagram :code="SAMPLES[name]" :theme="themeObject" /></div>
+              <div class="template-meta"><strong>{{ meta.title }}</strong><span>{{ meta.type }}</span></div>
+            </button>
+          </div>
+
+          <div v-else class="saved-list">
+            <p v-if="!savedDiagrams.length" class="saved-empty">No saved diagrams yet. Open one and click <strong>Save current</strong>.</p>
+            <button v-for="d in savedDiagrams" :key="d.id" class="saved-row" @click="openSaved(d)">
+              <span class="saved-icon">⌁</span>
+              <span class="saved-info"><strong>{{ d.name }}</strong><small>{{ d.type }} · {{ d.code.split('\n').length }} lines</small></span>
+              <span class="saved-open">Open →</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </Transition>
+  </div>
+</template>
+
+<style>
+@import url('https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700&display=swap');
+:root { color: #18343b; background: #f2f6f5; font-family: 'Manrope', sans-serif; font-synthesis: none; }
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 320px; min-height: 100vh; }
+button, select, textarea { font: inherit; }
+button { color: inherit; }
+.app-shell { min-height: 100vh; display: flex; background: #f6f8f7; }
+.sidebar { width: 252px; flex: 0 0 252px; padding: 27px 18px 18px; border-right: 1px solid #dfe7e5; background: #fbfcfb; display: flex; flex-direction: column; }
+.brand { display: flex; align-items: center; gap: 11px; padding: 0 9px 28px; color: #132e35; text-decoration: none; font-size: 21px; font-weight: 700; letter-spacing: -.7px; }
+.brand-dot { color: #ff735d; }.brand em{font-style:normal;font-size:9px;color:#fff;background:#176566;padding:2px 5px;border-radius:5px;vertical-align:3px}.brand-mark { position: relative; width: 27px; height: 27px; display: inline-flex; align-items: center; justify-content: center; }
+.brand-mark i { position: absolute; width: 8px; height: 19px; border: 2px solid #1b6b6c; border-radius: 8px; transform: rotate(45deg); }.brand-mark i:nth-child(2){transform:rotate(-45deg)}.brand-mark i:nth-child(3){height:8px;width:8px;background:#ff735d;border:0}
+.primary-nav { display: grid; gap: 5px; padding-bottom: 23px; border-bottom: 1px solid #e5ebea; }
+.nav-item { width: 100%; height: 42px; border: 0; background: transparent; border-radius: 9px; display: flex; align-items: center; gap: 12px; padding: 0 13px; font-size: 13px; font-weight: 600; cursor: pointer; color: #668087; text-align: left; }
+.nav-item:hover { background: #f0f5f3; }.nav-item.active { background: #e6f2ef; color: #176566; }.icon { font-size: 19px; width: 20px; text-align: center; }
+.library { padding: 23px 0; }.eyebrow { margin: 0 12px 12px; color: #95a5a7; font-size: 10px; font-weight: 700; letter-spacing: 1.4px; text-transform: uppercase; }
+.file-item { display: flex; width: 100%; gap: 11px; align-items: center; border: 1px solid transparent; background: transparent; border-radius: 10px; padding: 9px; text-align: left; cursor: pointer; }
+.file-item:hover, .file-item.active { background: #fff; border-color: #e0e8e6; box-shadow: 0 4px 16px rgba(35,75,72,.05); }.file-icon { width: 34px; height: 34px; border-radius: 8px; display:grid;place-items:center;background:#e8f1ff;color:#4a75bd;font-size:17px}.file-icon.sequence{background:#fff0e9;color:#df704f}
+.file-item > span:nth-child(2) { display:grid;gap:2px}.file-item strong{font-size:12px;font-weight:600}.file-item small,.profile small{font-size:10px;color:#91a0a2}.sidebar-footer{margin-top:auto}.upgrade-card{position:relative;overflow:hidden;background:#173f45;color:white;border-radius:14px;padding:17px;margin-bottom:13px}.upgrade-card:after{content:'';position:absolute;width:100px;height:100px;border:1px solid #47777a;border-radius:50%;right:-38px;top:-37px}.upgrade-card .sparkle{display:block;color:#ff806b;margin-bottom:12px}.upgrade-card strong{font-size:12px}.upgrade-card p{font-size:10px;color:#b7cbcd;line-height:1.5;margin:5px 0 13px}.upgrade-card button{background:none;border:0;padding:0;color:#d9eeee;font-size:10px;font-weight:700;cursor:pointer}.upgrade-card button span{color:#ff806b;margin-left:4px}.profile{width:100%;display:flex;align-items:center;gap:10px;border:0;background:transparent;text-align:left;padding:7px}.profile>span:nth-child(2){display:grid;gap:2px}.profile strong{font-size:11px}.avatar{display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:#f9d8cc;color:#b95d45;font-size:10px;font-weight:700}.more{margin-left:auto;color:#8b9b9e;font-size:10px}
+.workspace { flex: 1; min-width: 0; display:flex;flex-direction:column;height:100vh; }.topbar{height:72px;flex:0 0 72px;background:#fff;border-bottom:1px solid #dfe7e5;display:flex;align-items:center;justify-content:space-between;padding:0 25px}.document-title{display:flex;align-items:center;gap:11px}.doc-icon{display:grid;place-items:center;width:34px;height:34px;border:1px solid #dce5e3;border-radius:9px;color:#377f7e}.document-title p{font-size:13px;font-weight:700;margin:0 0 3px}.document-title>div>span{font-size:9px;color:#95a3a5}.document-title i{display:inline-block;width:5px;height:5px;border-radius:50%;background:#43a97c;margin-right:4px}.top-actions{display:flex;align-items:center;gap:9px}.mode-select{height:34px;display:flex;align-items:center;border:1px solid #dae4e2;border-radius:8px;padding:0 8px}.mode-select select{border:0;outline:0;background:transparent;font-size:10px;color:#647b80}.live-dot{width:6px;height:6px;background:#37a779;border-radius:50%;margin-right:5px;box-shadow:0 0 0 3px #e1f4ec}.icon-button,.share-button{height:34px;border-radius:8px;cursor:pointer}.icon-button{width:36px;border:1px solid #dae4e2;background:#fff}.share-button{border:0;background:#e6644e;color:white;padding:0 14px;font-size:10px;font-weight:700;box-shadow:0 5px 13px rgba(219,90,68,.2)}.share-button span{margin-right:5px}.studio{padding:16px;display:grid;grid-template-columns:minmax(330px,.82fr) minmax(450px,1.18fr);gap:12px;min-height:0;flex:1}.pane{min-height:0;border:1px solid #dce5e3;border-radius:12px;background:#fff;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 6px 25px rgba(27,63,61,.035)}.pane-header{height:48px;flex:0 0 48px;border-bottom:1px solid #e3eae8;display:flex;align-items:center;justify-content:space-between;padding:0 15px}.pane-tabs{height:100%;display:flex;gap:22px}.pane-tabs button{position:relative;border:0;background:none;font-size:11px;color:#849598;cursor:pointer}.pane-tabs button.active{color:#1c555a;font-weight:700}.pane-tabs button.active:after{content:'';position:absolute;height:2px;background:#e66853;bottom:0;left:0;right:0;border-radius:2px}.language{font-size:9px;color:#91a0a2}.language i{display:inline-block;width:5px;height:5px;border-radius:50%;background:#4daca4;margin-right:4px}.code-editor{position:relative;display:flex;flex:1;min-height:0;background:#fbfcfc}.line-numbers{width:46px;padding:19px 13px;display:flex;flex-direction:column;text-align:right;color:#b1bdbc;font:11px/24px 'DM Mono',monospace;user-select:none;border-right:1px solid #edf1f0}.code-editor textarea{flex:1;resize:none;border:0;outline:0;background:transparent;padding:19px 17px;color:#33545a;font:11px/24px 'DM Mono',monospace;white-space:pre;overflow:auto}.code-editor textarea::selection{background:#d8eeea}.editor-footer{height:34px;border-top:1px solid #e4ebe9;display:flex;align-items:center;justify-content:space-between;padding:0 13px;color:#9aa8aa;font-size:9px}.status-dot{display:inline-block;width:6px;height:6px;background:#43a67b;border-radius:50%;margin-right:5px}.preview-header>div:first-child{display:flex;align-items:center;gap:8px}.preview-header strong{font-size:11px}.preview-header>div:first-child span{background:#e5f3ed;color:#388566;border-radius:9px;padding:2px 7px;font-size:8px;font-weight:700}.view-actions{display:flex;align-items:center}.view-actions button{border:0;background:transparent;min-width:26px;height:28px;color:#71878b;font-size:13px;cursor:pointer;border-radius:6px}.view-actions button:hover{background:#f0f4f3}.view-actions .zoom-value{font-size:9px;width:42px}.view-actions i{height:17px;width:1px;background:#e0e7e5;margin:0 5px}.canvas-wrap{position:relative;flex:1;min-height:0;overflow:hidden;background:#fafcfb;display:flex}.canvas-grid{position:absolute;inset:0;background-image:radial-gradient(#cfdcda 1px,transparent 1px);background-size:18px 18px;opacity:.65;mask-image:linear-gradient(to bottom,#000 60%,transparent)}.canvas-badge{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);padding:6px 10px;border:1px solid #dce5e3;border-radius:20px;background:rgba(255,255,255,.9);box-shadow:0 4px 15px rgba(34,72,69,.07);font-size:8px;color:#8b9b9d;white-space:nowrap}.canvas-badge span{color:#e86c57;margin-right:3px}
+.file-icon.workflow{background:#e9f6ef;color:#388c68}.file-icon.architecture{background:#f1edff;color:#725bb4}.toolbar-trigger{width:auto!important;padding:0 9px!important;font-size:9px!important;display:flex;align-items:center;gap:5px}.toolbar-trigger span{font-size:14px}.toolbar-trigger.active{background:#e6f2ef!important;color:#176566!important}.component-toolbar{height:66px;flex:0 0 66px;border-bottom:1px solid #dfe7e5;background:#f8fbfa;display:flex;align-items:center;gap:7px;padding:8px 13px;z-index:3}.toolbar-label{display:grid;gap:2px;margin-right:5px;min-width:90px}.toolbar-label span{font-size:10px;font-weight:700}.toolbar-label small{font-size:7px;color:#91a1a2}.component-toolbar>button{height:42px;min-width:65px;border:1px solid #dce6e3;background:#fff;border-radius:8px;display:flex;align-items:center;justify-content:center;gap:5px;padding:0 8px;font-size:8px;cursor:grab;box-shadow:0 2px 6px rgba(30,71,67,.04)}.component-toolbar>button:hover{border-color:#78aaa2;transform:translateY(-1px)}.component-glyph{font-size:16px;color:#2d7b77}.component-glyph.decision{color:#e27459}.component-glyph.terminal{color:#5a72bc}.component-glyph.data{color:#9a6bad}.component-glyph.note{color:#b2873e}.component-toolbar .clear-board{margin-left:auto;min-width:auto;box-shadow:none;background:transparent;border:0;color:#98a6a7}.component-toolbar .clear-board:disabled{opacity:.35}.toolbar-enter-active,.toolbar-leave-active{transition:all .18s ease}.toolbar-enter-from,.toolbar-leave-to{height:0;opacity:0}.canvas-component{position:absolute;z-index:4;width:124px;height:44px;border:1.5px solid #4a9189;border-radius:9px;background:linear-gradient(145deg,#fff,#f0f8f6);box-shadow:0 8px 20px rgba(31,83,77,.14);display:flex;align-items:center;gap:7px;padding:0 8px;color:#234d50;font-size:10px;font-weight:600;cursor:grab;touch-action:none;user-select:none}.canvas-component:active{cursor:grabbing;box-shadow:0 12px 26px rgba(31,83,77,.2)}.canvas-component.decision{border-color:#e27c63}.canvas-component.terminal{border-radius:22px;border-color:#657bc3}.canvas-component.data{border-color:#9875ad;background:linear-gradient(145deg,#fff,#f8f2fb)}.canvas-component.note{border-color:#c59a4c;background:#fffaf0}.drag-handle{color:#9aacab;font-size:13px}.canvas-component>span:nth-child(2){flex:1}.canvas-component button{border:0;background:none;color:#a1afaf;padding:2px;cursor:pointer;font-size:14px}.canvas-component button:hover{color:#dd654f}
+.config-panel{flex:1;min-height:0;overflow:auto;padding:18px 17px;display:grid;gap:20px;align-content:start;background:#fbfcfc}.config-group{display:grid;gap:7px}.config-label{margin:0;font-size:11px;font-weight:700;color:#274b50}.config-help{margin:0;font-size:9.5px;color:#90a0a1;line-height:1.5}.config-help code{font-family:'DM Mono',monospace;font-size:9px;color:#3f7c78;background:#eef4f2;padding:1px 4px;border-radius:4px}.seg{display:inline-flex;border:1px solid #dce6e3;border-radius:9px;overflow:hidden;background:#fff;width:fit-content}.seg button{border:0;background:transparent;padding:8px 13px;font-size:10px;font-weight:600;color:#6b8186;cursor:pointer;border-right:1px solid #eef2f0}.seg button:last-child{border-right:0}.seg button.active{background:#176566;color:#fff}.swatches{display:flex;flex-wrap:wrap;gap:7px}.swatch{display:flex;align-items:center;gap:6px;border:1.5px solid;border-radius:9px;padding:6px 10px 6px 7px;background:#fff;font-size:10px;font-weight:600;color:#3a565a;text-transform:capitalize;cursor:pointer;opacity:.62;transition:opacity .15s}.swatch.active{opacity:1;box-shadow:0 4px 12px rgba(40,80,76,.12)}.swatch span{width:13px;height:13px;border-radius:5px}
+.overlay{position:fixed;inset:0;z-index:20;background:rgba(20,46,44,.32);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;padding:34px}.sheet{width:min(760px,100%);max-height:84vh;overflow:auto;background:#fff;border-radius:18px;box-shadow:0 30px 80px rgba(18,46,44,.3);padding:22px}.sheet-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:18px}.sheet-head h2{margin:0 0 4px;font-size:16px;color:#173f45}.sheet-head p{margin:0;font-size:11px;color:#8b9b9d}.sheet-actions{display:flex;align-items:center;gap:8px}.ghost{border:1px solid #d7e2df;background:#fff;border-radius:8px;padding:8px 11px;font-size:10px;font-weight:700;color:#2c6f6b;cursor:pointer}.close{border:0;background:#f0f4f3;width:32px;height:32px;border-radius:8px;font-size:18px;color:#5d7377;cursor:pointer}.template-grid{display:grid;grid-template-columns:1fr 1fr;gap:13px}.template-card{border:1px solid #e0e8e6;border-radius:13px;background:#fbfdfc;padding:0;overflow:hidden;cursor:pointer;text-align:left;transition:border-color .15s,transform .15s}.template-card:hover{border-color:#7fb1aa;transform:translateY(-2px)}.template-thumb{height:150px;overflow:hidden;display:flex;align-items:center;justify-content:center;pointer-events:none;border-bottom:1px solid #e9efed;background:#fafcfb}.template-thumb .m2-diagram{padding:14px}.template-meta{padding:11px 14px;display:grid;gap:2px}.template-meta strong{font-size:12px;color:#21474b}.template-meta span{font-size:10px;color:#93a2a3}.saved-list{display:grid;gap:8px}.saved-empty{margin:0;padding:26px;text-align:center;color:#8b9b9d;font-size:11px;background:#f8fbfa;border:1px dashed #d8e3e0;border-radius:11px}.saved-row{display:flex;align-items:center;gap:11px;border:1px solid #e4ebe9;border-radius:11px;background:#fff;padding:11px 13px;cursor:pointer;text-align:left}.saved-row:hover{border-color:#7fb1aa;background:#fbfdfc}.saved-icon{display:grid;place-items:center;width:32px;height:32px;border-radius:8px;background:#e8f1ff;color:#4a75bd;font-size:15px}.saved-info{flex:1;display:grid;gap:2px}.saved-info strong{font-size:12px;color:#21474b}.saved-info small{font-size:10px;color:#93a2a3}.saved-open{font-size:10px;font-weight:700;color:#2c6f6b}.sheet-enter-active,.sheet-leave-active{transition:opacity .2s ease}.sheet-enter-active .sheet,.sheet-leave-active .sheet{transition:transform .2s ease}.sheet-enter-from,.sheet-leave-to{opacity:0}.sheet-enter-from .sheet,.sheet-leave-to .sheet{transform:translateY(14px) scale(.98)}
+.preview-title{display:flex;align-items:center;gap:8px}.preview-title .toolbar-trigger{width:auto!important;height:30px!important;margin-left:8px;padding:0 11px!important;border:1px solid #b8d4cf!important;background:#edf7f4!important;color:#176566!important;border-radius:8px;font-size:10px!important;font-weight:700;display:flex;align-items:center;gap:6px;box-shadow:0 2px 6px rgba(26,93,88,.08)}.preview-title .toolbar-trigger b{font-size:15px}.preview-title .toolbar-trigger small{font-size:8px;font-weight:500;color:#6f918d}.preview-title .toolbar-trigger:hover{background:#dff1ec!important;border-color:#82b5ac!important}.preview-title .toolbar-trigger.active{background:#176566!important;color:#fff!important;border-color:#176566!important}.preview-title .toolbar-trigger.active small{color:#bce0da}.template-grid{grid-template-columns:repeat(3,1fr)}
+.connection-layer{position:absolute;inset:0;width:100%;height:100%;z-index:3;overflow:visible;pointer-events:none}.connection-line{fill:none;stroke:#397f7a;stroke-width:2;stroke-linecap:round;filter:drop-shadow(0 2px 2px rgba(38,91,85,.13));pointer-events:none}.connection-line.draft{stroke:#e16b55;stroke-dasharray:5 5;marker-end:none}.connection-hit{fill:none;stroke:transparent;stroke-width:12}.connection-layer marker path{fill:#397f7a}.connector-port{position:absolute!important;z-index:7!important;width:14px!important;height:14px!important;min-width:14px!important;border:2px solid #fff!important;border-radius:50%!important;background:#397f7a!important;padding:0!important;box-shadow:0 0 0 1px #397f7a,0 2px 5px rgba(28,72,68,.2)!important;opacity:0;transition:opacity .12s,transform .12s;cursor:crosshair!important}.canvas-component:hover .connector-port,.connector-port:active{opacity:1}.connector-port:hover{transform:scale(1.25)}.connector-port.top{left:55px!important;top:-7px!important}.connector-port.right{right:-7px!important;top:15px!important}.connector-port.bottom{left:55px!important;bottom:-7px!important}.connector-port.left{left:-7px!important;top:15px!important}.connector-port i{display:none}.canvas-component .node-remove{position:static;border:0;background:none;color:#a1afaf;padding:2px;cursor:pointer;font-size:14px}.edge-remove{position:absolute;z-index:5;width:17px;height:17px;border:1px solid #cadbd8;border-radius:50%;background:#fff;color:#75908d;font-size:12px;line-height:12px;padding:0;transform:translate(-50%,-50%);opacity:0;cursor:pointer;box-shadow:0 2px 5px rgba(28,72,68,.12)}.canvas-wrap:hover .edge-remove{opacity:.72}.edge-remove:hover{opacity:1!important;color:#d45f4b;border-color:#e7a99d}.canvas-wrap:has(.connection-line.draft){cursor:crosshair}.canvas-component:has(.connector-port:active){cursor:crosshair}.canvas-component:has(.connector-port:active) .connector-port{opacity:1}
+.component-toolbar .sync-board{min-width:78px;color:#266f69;background:#eef7f5;border-color:#bcd8d3}.canvas-component .node-clone{position:static;border:0;background:none;color:#7d9693;padding:2px;cursor:pointer;font-size:12px}.canvas-component .node-clone:hover{color:#277a72}.empty-canvas{position:absolute;inset:0;z-index:2;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#879b99;gap:5px;pointer-events:none}.empty-canvas span{font-size:25px;color:#4f928b}.empty-canvas strong{font-size:12px;color:#466d69}.empty-canvas small{font-size:9px}.edge-controls{position:absolute;z-index:6;display:flex;align-items:center;gap:3px;transform:translate(-50%,-50%);opacity:0;transition:opacity .12s}.canvas-wrap:hover .edge-controls{opacity:.82}.edge-controls:hover{opacity:1!important}.edge-controls .edge-move,.edge-controls .edge-remove{position:static;transform:none;opacity:1;width:17px;height:17px;border:1px solid #cadbd8;border-radius:50%;background:#fff;padding:0;box-shadow:0 2px 5px rgba(28,72,68,.12);font-size:8px;line-height:12px}.edge-controls .edge-move{color:#398078;cursor:move}.edge-controls .edge-remove{color:#8a9c9a;font-size:12px;cursor:pointer}.edge-controls .edge-remove:hover{color:#d45f4b;border-color:#e7a99d}
+.canvas-component.document{border-color:#4b87b8;border-radius:8px 8px 18px 8px}.canvas-component.subroutine{border-color:#7768b5;box-shadow:inset 5px 0 #eeeafd,inset -5px 0 #eeeafd,0 8px 20px rgba(31,83,77,.12)}.canvas-component.input{border-color:#a97848;transform:skew(-5deg)}.canvas-component.input>*{transform:skew(5deg)}.canvas-component.junction{width:44px;border-radius:50%;background:#245f61;color:#fff;border-color:#173f45}.canvas-component.junction>span:nth-child(2),.canvas-component.junction .drag-handle,.canvas-component.junction .node-clone{display:none}.canvas-component.group{border-style:dashed;background:rgba(255,255,255,.68);border-color:#78908d}.component-glyph.document{color:#4b87b8}.component-glyph.subroutine{color:#7768b5}.component-glyph.input{color:#a97848}.component-glyph.junction{color:#245f61}.component-glyph.group{color:#78908d}
+.source-diagram-hidden{visibility:hidden}.canvas-component.junction{width:124px;border-radius:22px}
+.ai-pill{font-size:7px;font-weight:800;letter-spacing:.4px;background:linear-gradient(120deg,#6a5cf6,#e6644e);color:#fff;border-radius:5px;padding:1px 4px;vertical-align:1px;margin-left:3px}.assist-panel{flex:1;min-height:0;display:flex;flex-direction:column;background:#fbfcfc}.chat-scroll{flex:1;min-height:0;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:12px}.chat-empty{margin:auto;text-align:center;max-width:320px;display:grid;gap:7px}.chat-empty-title{margin:0;font-size:13px;font-weight:700;color:#274b50}.chat-empty-sub{margin:0;font-size:10px;line-height:1.55;color:#90a0a1}.chat-suggest{display:grid;gap:6px;margin-top:8px}.chat-suggest button{border:1px solid #dce6e3;background:#fff;border-radius:9px;padding:8px 11px;font-size:10.5px;color:#3a565a;cursor:pointer;text-align:left}.chat-suggest button:hover{border-color:#7fb1aa;background:#f6faf9}.chat-msg{display:flex;max-width:90%}.chat-msg.user{align-self:flex-end}.chat-msg.assistant{align-self:flex-start}.bubble{padding:9px 12px;border-radius:13px;font-size:11px;line-height:1.5}.chat-msg.user .bubble{background:#176566;color:#fff;border-bottom-right-radius:4px}.chat-msg.assistant .bubble{background:#fff;border:1px solid #e3eae8;color:#2c4a4e;border-bottom-left-radius:4px}.bubble p{margin:0}.chat-code{margin-top:8px;border:1px solid #e6ece9;border-radius:9px;overflow:hidden;background:#fbfcfc}.chat-code pre{margin:0;padding:10px;font:10px/1.55 'DM Mono',monospace;color:#33545a;white-space:pre-wrap;max-height:180px;overflow:auto}.insert-btn{width:100%;border:0;border-top:1px solid #e6ece9;background:#eef6f3;color:#1c6562;font-size:10px;font-weight:700;padding:8px;cursor:pointer}.insert-btn:hover{background:#e3f0ec}.thinking{display:flex;gap:4px}.thinking span{width:6px;height:6px;border-radius:50%;background:#9fb3b1;animation:blink 1.1s infinite both}.thinking span:nth-child(2){animation-delay:.2s}.thinking span:nth-child(3){animation-delay:.4s}@keyframes blink{0%,80%,100%{opacity:.25}40%{opacity:1}}.chat-input{flex:0 0 auto;display:flex;gap:8px;padding:11px;border-top:1px solid #e4ebe9;background:#fff}.chat-input input{flex:1;border:1px solid #dae4e2;border-radius:9px;padding:9px 11px;font-size:11px;outline:0;color:#2c4a4e}.chat-input input:focus{border-color:#7fb1aa}.chat-input button{border:0;background:#176566;color:#fff;border-radius:9px;padding:0 15px;font-size:11px;font-weight:700;cursor:pointer}.chat-input button:disabled{opacity:.4;cursor:default}
+@media(max-width:900px){.sidebar{width:74px;flex-basis:74px;padding:27px 11px}.brand>span:last-child,.nav-item span:last-child,.library,.upgrade-card,.profile>span:not(.avatar){display:none}.brand{padding-left:12px}.nav-item{justify-content:center;padding:0}.studio{grid-template-columns:1fr;overflow:auto}.pane{min-height:430px}.workspace{height:auto;min-height:100vh}.component-toolbar{overflow-x:auto}.toolbar-label{display:none}.template-grid{grid-template-columns:1fr 1fr}}
+@media(max-width:620px){.sidebar{display:none}.studio{padding:9px}.topbar{padding:0 12px}.mode-select,.icon-button{display:none}.studio{display:flex;flex-direction:column}.share-button{padding:0 10px}.document-title p{max-width:120px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+</style>

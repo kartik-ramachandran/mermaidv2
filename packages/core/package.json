@@ -1,0 +1,22 @@
+{
+  "name": "@mermaid2/core",
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Mermaid v2 engine: parse -> IR -> layout -> render. DOM-free, headless-first.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "dev": "vitest"
+  },
+  "dependencies": {
+    "chevrotain": "^11.0.0",
+    "elkjs": "^0.9.3"
+  },
+  "devDependencies": {
+    "typescript": "^5.5.0",
+    "vitest": "^2.0.0"
+  }
+}

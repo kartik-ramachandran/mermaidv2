@@ -1,0 +1,18 @@
+{
+  "name": "mermaid2",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Mermaid v2 — staged, pluggable diagram engine (TS core) with Vue + .NET tiers",
+  "packageManager": "pnpm@9.0.0",
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev",
+    "test": "turbo run test",
+    "render-service": "pnpm --filter @mermaid2/render-service dev",
+    "playground": "pnpm --filter @mermaid2/vue dev"
+  },
+  "devDependencies": {
+    "turbo": "^2.0.0",
+    "typescript": "^5.5.0"
+  }
+}

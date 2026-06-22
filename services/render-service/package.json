@@ -1,0 +1,20 @@
+{
+  "name": "@mermaid2/render-service",
+  "version": "0.0.0",
+  "type": "module",
+  "private": true,
+  "description": "Headless Node sidecar that turns diagram text into SVG by calling @mermaid2/core. The .NET tier calls this.",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "@mermaid2/core": "workspace:*"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "@types/node": "^22.0.0",
+    "tsx": "^4.16.0",
+    "typescript": "^5.5.0"
+  }
+}
