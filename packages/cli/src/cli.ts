@@ -6,7 +6,7 @@ import { createEngine, ElkLayout, LayeredLayout, type LayoutEngine } from '@merm
 /**
  * mermaid2 — headless renderer. Turns a .mmd file into .svg or .png using
  * @mermaid2/core (no browser). PNG goes through resvg, the same DOM-free path
- * the render-service and snapshot tooling use.
+ * the render-service uses.
  *
  *   mermaid2 render diagram.mmd -o diagram.svg
  *   mermaid2 render diagram.mmd -o diagram.png --layout elk --scale 2
