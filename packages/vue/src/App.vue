@@ -345,10 +345,10 @@ const visualCanvas = ref(true);
 /* ---- LHS navigation + Config panel state (wires the previously-dead controls) ---- */
 const view = ref<'editor' | 'templates' | 'diagrams' | 'integrations'>('editor');
 const navItems = [
-  { id: 'editor', icon: '◇', label: 'Editor' },
-  { id: 'templates', icon: '▦', label: 'Templates' },
-  { id: 'diagrams', icon: '⌁', label: 'My diagrams' },
-  { id: 'integrations', icon: '⌘', label: 'Integrations' },
+  { id: 'editor', icon: '◇', label: 'Editor', disabled: false },
+  { id: 'templates', icon: '▦', label: 'Templates', disabled: false },
+  { id: 'diagrams', icon: '⌁', label: 'My diagrams', disabled: false },
+  { id: 'integrations', icon: '⌘', label: 'Integrations', disabled: true },
 ] as const;
 
 const integrations = ref<CommunityIntegration[]>([]);
@@ -955,8 +955,9 @@ onBeforeUnmount(() => {
       </a>
 
       <nav class="primary-nav" aria-label="Main navigation">
-        <button v-for="item in navItems" :key="item.id" :class="['nav-item', { active: view === item.id }]" @click="openView(item.id)">
+        <button v-for="item in navItems" :key="item.id" :class="['nav-item', { active: view === item.id, disabled: item.disabled }]" :disabled="item.disabled" :title="item.disabled ? 'Coming soon' : undefined" @click="openView(item.id)">
           <span class="icon">{{ item.icon }}</span><span>{{ item.label }}</span>
+          <span v-if="item.disabled" class="nav-soon">Soon</span>
         </button>
       </nav>
 
@@ -1275,6 +1276,8 @@ button { color: inherit; }
 .primary-nav { display: grid; gap: 5px; padding-bottom: 23px; border-bottom: 1px solid #e5ebea; }
 .nav-item { width: 100%; height: 42px; border: 0; background: transparent; border-radius: 9px; display: flex; align-items: center; gap: 12px; padding: 0 13px; font-size: 13px; font-weight: 600; cursor: pointer; color: #668087; text-align: left; }
 .nav-item:hover { background: #f0f5f3; }.nav-item.active { background: #e6f2ef; color: #176566; }.icon { font-size: 19px; width: 20px; text-align: center; }
+.nav-item.disabled, .nav-item:disabled { opacity: .5; cursor: not-allowed; }.nav-item:disabled:hover { background: transparent; }
+.nav-soon { margin-left: auto; font-size: 8px; font-weight: 700; letter-spacing: .4px; text-transform: uppercase; color: #90a0a1; background: #eef2f0; padding: 2px 6px; border-radius: 5px; }
 .library { padding: 23px 0; }.eyebrow { margin: 0 12px 12px; color: #95a5a7; font-size: 10px; font-weight: 700; letter-spacing: 1.4px; text-transform: uppercase; }
 .file-item { display: flex; width: 100%; gap: 11px; align-items: center; border: 1px solid transparent; background: transparent; border-radius: 10px; padding: 9px; text-align: left; cursor: pointer; }
 .file-item:hover, .file-item.active { background: #fff; border-color: #e0e8e6; box-shadow: 0 4px 16px rgba(35,75,72,.05); }.file-icon { width: 34px; height: 34px; border-radius: 8px; display:grid;place-items:center;background:#e8f1ff;color:#4a75bd;font-size:17px}.file-icon.sequence{background:#fff0e9;color:#df704f}
