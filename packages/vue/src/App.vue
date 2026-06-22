@@ -258,12 +258,12 @@ const SAMPLES = {
   timeframe 02 command AddItem { description: string }
   timeframe 03 event ItemAdded { description: string }
   timeframe 04 readmodel UpdatedCart`,
-  venn: `venn-beta
+  venn: `venn
   title "Team capabilities"
   set Design
   set Engineering
   union Design,Engineering["Product"]`,
-  ishikawa: `ishikawa-beta
+  ishikawa: `ishikawa
   Slow delivery
   Process
     Manual approvals
@@ -273,7 +273,7 @@ const SAMPLES = {
     Test instability
   Team
     Context switching`,
-  wardley: `wardley-beta
+  wardley: `wardley
   title Product Value Chain
   anchor Customer [0.95, 0.65]
   component Editor [0.78, 0.62]
@@ -282,7 +282,7 @@ const SAMPLES = {
   Customer -> Editor
   Editor -> Renderer
   Renderer -> Compute`,
-  cynefin: `cynefin-beta
+  cynefin: `cynefin
   title Product decisions
   complex
     "Explore a new market"
@@ -294,7 +294,7 @@ const SAMPLES = {
     "Restore an outage"
   confusion
     "Unclassified request"`,
-  treeView: `treeView-beta
+  treeView: `treeView
   ├── packages/
   │   ├── core/
   │   └── vue/
@@ -312,7 +312,7 @@ const preview = ref<InstanceType<typeof MermaidDiagram>>();
 const lineCount = computed(() => code.value.split('\n').length);
 const toolbarOpen = ref(false);
 type ComponentKind = 'process' | 'decision' | 'terminal' | 'data' | 'note' | 'document' | 'subroutine' | 'input' | 'junction' | 'group';
-type CanvasItem = { id: number; kind: ComponentKind; label: string; x: number; y: number };
+type CanvasItem = { id: number; kind: ComponentKind; label: string; x: number; y: number; drilldown?: string };
 type PortSide = 'top' | 'right' | 'bottom' | 'left';
 type CanvasEdge = { id: number; from: number; fromSide: PortSide; to: number; toSide: PortSide; controlX?: number; controlY?: number };
 const componentTypes: { kind: ComponentKind; label: string; glyph: string }[] = [
@@ -334,6 +334,12 @@ let nextItemId = 1;
 let nextEdgeId = 1;
 let dragState: { id: number; grabX: number; grabY: number; canvas: HTMLElement } | null = null;
 let edgeDragId: number | null = null;
+let resizeState: { id: number; startX: number; startY: number; startW: number; startH: number } | null = null;
+const DEFAULT_W = 124;
+const DEFAULT_H = 44;
+function sizeOf(item: CanvasItem) {
+  return { w: item.w ?? DEFAULT_W, h: item.h ?? DEFAULT_H };
+}
 const visualCanvas = ref(true);
 
 /* ---- LHS navigation + Config panel state (wires the previously-dead controls) ---- */
@@ -423,6 +429,69 @@ function clearLocalData() {
   try { localStorage.clear(); } catch { /* ignore */ }
   profileMenuOpen.value = false;
   location.reload();
+}
+
+/* ---- Drill-down: clickable nodes (mermaid `click`) load a detail diagram ---- */
+const DRILLDOWN: Record<string, { title: string; code: string }> = {
+  overview: {
+    title: 'System overview',
+    code: `flowchart TD
+  web[Web App] --> gw[API Gateway]
+  gw --> auth[Auth Service]
+  gw --> orders[Orders Service]
+  orders --> db[Database]
+  click gw "gateway"
+  click auth "authsvc"
+  click orders "orderssvc"`,
+  },
+  gateway: {
+    title: 'API Gateway',
+    code: `flowchart LR
+  req[Incoming request] --> rl[Rate limiter]
+  rl --> rt{Route?}
+  rt -->|/login| la[Auth proxy]
+  rt -->|/orders| oa[Orders proxy]
+  click la "authsvc"
+  click oa "orderssvc"`,
+  },
+  authsvc: {
+    title: 'Auth Service',
+    code: `flowchart TD
+  login[Login] --> verify{Valid?}
+  verify -->|yes| token[Issue JWT]
+  verify -->|no| deny[Reject 401]`,
+  },
+  orderssvc: {
+    title: 'Orders Service',
+    code: `flowchart TD
+  create[Create order] --> stock{In stock?}
+  stock -->|yes| pay[Charge card]
+  stock -->|no| back[Backorder]
+  pay --> done[Confirmed]`,
+  },
+};
+const drillTrail = ref<{ key: string; title: string }[]>([]);
+async function loadDrilldown() {
+  drillTrail.value = [{ key: 'overview', title: DRILLDOWN.overview.title }];
+  view.value = 'editor';
+  editorTab.value = 'code';
+  code.value = DRILLDOWN.overview.code;
+  await syncCodeToCanvas(); // build the editable toolbar components on the canvas
+}
+async function onDrilldown(target: string) {
+  const next = DRILLDOWN[target];
+  if (next) {
+    if (drillTrail.value[drillTrail.value.length - 1]?.key !== target) drillTrail.value.push({ key: target, title: next.title });
+    code.value = next.code;
+    await syncCodeToCanvas();
+  } else if (/^https?:\/\//.test(target)) {
+    window.open(target, '_blank', 'noopener');
+  }
+}
+async function drillTo(index: number) {
+  drillTrail.value = drillTrail.value.slice(0, index + 1);
+  code.value = DRILLDOWN[drillTrail.value[index].key].code;
+  await syncCodeToCanvas();
 }
 
 async function askAi(text?: string) {
@@ -556,6 +625,26 @@ function downloadText(contents: string, filename: string, type = 'text/plain') {
 }
 function exportSource() { downloadText(code.value, 'diagram.mmd', 'text/plain'); exportOpen.value = false; }
 function exportMarkdown() { downloadText(`\`\`\`mermaid\n${code.value}\n\`\`\`\n`, 'diagram.md', 'text/markdown'); exportOpen.value = false; }
+
+// Internal drill-down `click <id> "<key>"` lines aren't valid in stock Mermaid
+// (the key is treated as a URL). Comment out the non-URL ones for compatibility.
+function commentDrillClicks(src: string): string {
+  return src
+    .split('\n')
+    .map((line) => {
+      const m = /^(\s*)click\s+\w+\s+"([^"]+)"/.exec(line);
+      return m && !/^https?:\/\//.test(m[2]) ? `${m[1]}%% ${line.trim()}` : line;
+    })
+    .join('\n');
+}
+// Convert our app-specific formats (venn, cynefin, ishikawa, wardley, treeView,
+// zenuml, swimlane) to standard flowchart/sequence, then strip drill clicks, so the
+// .mmd opens cleanly in any modern mermaid.js.
+function exportCompatible() {
+  const normalized = preview.value?.normalizeCompatibilitySyntax?.(code.value) ?? code.value;
+  downloadText(commentDrillClicks(normalized), 'diagram.mmd', 'text/plain');
+  exportOpen.value = false;
+}
 function escapeSvg(value: string) { return value.replace(/[<>&'\"]/g, (char) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' })[char]!); }
 function buildCanvasSvg() {
   const width = Math.max(720, ...canvasItems.value.map((item) => item.x + 180));
@@ -617,6 +706,7 @@ async function openSaved(d: { code: string }) {
 
 async function loadSample(name: keyof typeof SAMPLES) {
   activeSample.value = name;
+  drillTrail.value = []; // leaving drill-down mode
   code.value = SAMPLES[name];
   zoom.value = 100;
   await syncCodeToCanvas();
@@ -631,7 +721,7 @@ async function syncCodeToCanvas() {
       const id = nextItemId++;
       idMap.set(node.id, id);
       const kind: ComponentKind = node.shape === 'diamond' ? 'decision' : node.shape === 'round' || node.shape === 'stadium' ? 'terminal' : 'process';
-      return { id, kind, label: node.label, x: node.x + 70, y: node.y + 64 };
+      return { id, kind, label: node.label, x: node.x + 70, y: node.y + 64, drilldown: node.data?.drilldown as string | undefined };
     });
     canvasEdges.value = graph.edges.flatMap((edge) => {
       const from = idMap.get(edge.from), to = idMap.get(edge.to);
@@ -661,7 +751,7 @@ function canvasToIR(): DiagramIR {
   return {
     type: 'flowchart',
     direction: 'TD',
-    nodes: canvasItems.value.map((it) => ({ id: idFor(it.id), label: it.label, shape: KIND_TO_SHAPE[it.kind] })),
+    nodes: canvasItems.value.map((it) => ({ id: idFor(it.id), label: it.label, shape: KIND_TO_SHAPE[it.kind], ...(it.drilldown ? { data: { drilldown: it.drilldown } } : {}) })),
     edges: canvasEdges.value.map((e) => ({ from: idFor(e.from), to: idFor(e.to) })),
   };
 }
@@ -727,20 +817,35 @@ function moveItem(event: PointerEvent) {
     if (edge) { edge.controlX = event.clientX - box.left; edge.controlY = event.clientY - box.top; }
     return;
   }
+  if (resizeState) {
+    const item = canvasItems.value.find((entry) => entry.id === resizeState!.id);
+    if (item) {
+      item.w = Math.max(80, Math.round(resizeState.startW + (event.clientX - resizeState.startX)));
+      item.h = Math.max(40, Math.round(resizeState.startH + (event.clientY - resizeState.startY)));
+    }
+    return;
+  }
   if (!dragState) return;
   const box = dragState.canvas.getBoundingClientRect();
   const item = canvasItems.value.find((entry) => entry.id === dragState!.id);
   if (!item) return;
-  item.x = Math.max(8, Math.min(box.width - 132, event.clientX - box.left - dragState.grabX));
-  item.y = Math.max(8, Math.min(box.height - 55, event.clientY - box.top - dragState.grabY));
+  item.x = Math.max(8, Math.min(box.width - sizeOf(item).w - 8, event.clientX - box.left - dragState.grabX));
+  item.y = Math.max(8, Math.min(box.height - sizeOf(item).h - 11, event.clientY - box.top - dragState.grabY));
 }
-function endMove() { dragState = null; edgeDragId = null; connectionDraft.value = null; }
+function startResize(event: PointerEvent, item: CanvasItem) {
+  event.stopPropagation();
+  const { w, h } = sizeOf(item);
+  resizeState = { id: item.id, startX: event.clientX, startY: event.clientY, startW: w, startH: h };
+  (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+}
+function endMove() { dragState = null; edgeDragId = null; resizeState = null; connectionDraft.value = null; }
 
 function portPoint(item: CanvasItem, side: PortSide) {
-  if (side === 'top') return { x: item.x + 62, y: item.y };
-  if (side === 'right') return { x: item.x + 124, y: item.y + 22 };
-  if (side === 'bottom') return { x: item.x + 62, y: item.y + 44 };
-  return { x: item.x, y: item.y + 22 };
+  const { w, h } = sizeOf(item);
+  if (side === 'top') return { x: item.x + w / 2, y: item.y };
+  if (side === 'right') return { x: item.x + w, y: item.y + h / 2 };
+  if (side === 'bottom') return { x: item.x + w / 2, y: item.y + h };
+  return { x: item.x, y: item.y + h / 2 };
 }
 function startConnection(event: PointerEvent, item: CanvasItem, side: PortSide) {
   event.stopPropagation();
@@ -835,7 +940,17 @@ onBeforeUnmount(() => {
   <div class="app-shell">
     <aside class="sidebar">
       <a class="brand" href="#" aria-label="Mermaid home">
-        <span class="brand-mark"><i></i><i></i><i></i></span>
+        <span class="brand-mark">
+          <svg viewBox="0 0 64 64" aria-hidden="true">
+            <defs><linearGradient id="brandbg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#23867f"/><stop offset="1" stop-color="#143f47"/></linearGradient></defs>
+            <rect width="64" height="64" rx="16" fill="url(#brandbg)"/>
+            <g fill="none" stroke-width="4.6" stroke-linecap="round">
+              <path d="M14 23 q6 -7 12 0 t12 0" stroke="#ffffff"/>
+              <path d="M14 34 q6 -7 12 0 t12 0" stroke="#ffffff" stroke-opacity=".85"/>
+              <path d="M14 45 q6 -7 12 0 t12 0" stroke="#ff7a5c"/>
+            </g>
+          </svg>
+        </span>
         <span>mermaid <em>v2</em><span class="brand-dot">.</span></span>
       </a>
 
@@ -859,6 +974,9 @@ onBeforeUnmount(() => {
         <button :class="['file-item', { active: activeSample === 'architecture' }]" @click="loadSample('architecture')">
           <span class="file-icon architecture">⌘</span><span><strong>System map</strong><small>Architecture</small></span>
         </button>
+        <button :class="['file-item', { active: drillTrail.length > 0 }]" @click="loadDrilldown">
+          <span class="file-icon drilldown">⊕</span><span><strong>Drill-down</strong><small>Click a node to expand</small></span>
+        </button>
       </div>
 
       <div class="sidebar-footer">
@@ -869,10 +987,10 @@ onBeforeUnmount(() => {
           <button @click="whatsNewOpen = true">See what’s new <span>→</span></button>
         </div>
         <div class="profile-wrap">
-          <button class="profile" :aria-expanded="profileMenuOpen" @click="profileMenuOpen = !profileMenuOpen"><span class="avatar">KS</span><span><strong>Workspace</strong><small>Personal project</small></span><span class="more">•••</span></button>
+          <button class="profile" :aria-expanded="profileMenuOpen" @click="profileMenuOpen = !profileMenuOpen"><span class="avatar" aria-hidden="true"></span><span><strong>Workspace</strong><small>Personal project</small></span><span class="more">•••</span></button>
           <Transition name="sheet">
             <div v-if="profileMenuOpen" class="profile-menu" role="menu">
-              <div class="profile-head"><span class="avatar">KS</span><div><strong>Workspace</strong><small>Runs locally in this browser</small></div></div>
+              <div class="profile-head"><span class="avatar" aria-hidden="true"></span><div><strong>Workspace</strong><small>Runs locally in this browser</small></div></div>
               <button role="menuitem" @click="whatsNewOpen = true; profileMenuOpen = false"><span>✦</span> What’s new</button>
               <button role="menuitem" @click="lookChoice = lookChoice === 'handDrawn' ? 'classic' : 'handDrawn'; profileMenuOpen = false"><span>✎</span> {{ lookChoice === 'handDrawn' ? 'Classic look' : 'Hand-drawn look' }}</button>
               <button role="menuitem" class="danger" @click="clearLocalData"><span>⌫</span> Clear saved data</button>
@@ -908,7 +1026,8 @@ onBeforeUnmount(() => {
               <button role="menuitem" @click="exportSvg"><span>◇</span><strong>SVG</strong><small>Current visual canvas</small></button>
               <button @click="exportPng"><span>▧</span><strong>PNG</strong><small>2× image</small></button>
               <button @click="exportMarkdown"><span>≋</span><strong>Markdown</strong><small>Mermaid code block</small></button>
-              <button @click="exportSource"><span>⌘</span><strong>Source</strong><small>.mmd file</small></button>
+              <button @click="exportSource"><span>⌘</span><strong>Source</strong><small>.mmd — exactly as authored</small></button>
+              <button @click="exportCompatible"><span>⇄</span><strong>For Mermaid</strong><small>.mmd — converted to standard syntax</small></button>
             </div>
           </div>
         </div>
@@ -1027,9 +1146,19 @@ onBeforeUnmount(() => {
               <button class="clear-board" :disabled="!canvasItems.length" @click="clearCanvas">Clear</button>
             </div>
           </Transition>
+          <div v-if="drillTrail.length" class="drill-bar">
+            <span class="drill-label">Drill-down</span>
+            <nav class="drill-crumbs">
+              <template v-for="(crumb, i) in drillTrail" :key="crumb.key">
+                <button :class="{ active: i === drillTrail.length - 1 }" @click="drillTo(i)">{{ crumb.title }}</button>
+                <span v-if="i < drillTrail.length - 1" class="drill-sep">›</span>
+              </template>
+            </nav>
+            <span class="drill-hint">Click a node with a ⊕ badge to drill in</span>
+          </div>
           <div :class="['canvas-wrap', { 'hand-drawn': lookChoice === 'handDrawn' }]" :style="canvasThemeVars" @dragover.prevent @drop="dropComponent" @pointermove="moveItem" @pointerup="endMove" @pointercancel="endMove">
             <div class="canvas-grid"></div>
-            <MermaidDiagram v-show="!visualCanvas" ref="preview" :code="code" :mode="mode" :zoom="zoom" :layout="layoutChoice" :theme="themeObject" :look="lookChoice" />
+            <MermaidDiagram v-show="!visualCanvas" ref="preview" :code="code" :mode="mode" :zoom="zoom" :layout="layoutChoice" :theme="themeObject" :look="lookChoice" @drilldown="onDrilldown" />
             <div v-if="visualCanvas && !canvasItems.length" class="empty-canvas"><span>⊞</span><strong>Your canvas is ready</strong><small>Choose a shape from the Toolbar or sync from code.</small></div>
             <svg v-show="visualCanvas" class="connection-layer" aria-hidden="true">
               <defs><marker id="canvas-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" /></marker></defs>
@@ -1043,9 +1172,11 @@ onBeforeUnmount(() => {
               <button class="edge-move" title="Drag to reshape connector" @pointerdown="startEdgeMove($event, edge)">●</button>
               <button class="edge-remove" title="Remove connector" @pointerdown.stop @click="canvasEdges = canvasEdges.filter((item) => item.id !== edge.id)">×</button>
             </div>
-            <div v-show="visualCanvas" v-for="item in canvasItems" :key="item.id" :class="['canvas-component', item.kind]" :style="{ left: `${item.x}px`, top: `${item.y}px` }" @pointerdown="startMove($event, item)">
+            <div v-show="visualCanvas" v-for="item in canvasItems" :key="item.id" :class="['canvas-component', item.kind, { 'has-drill': item.drilldown }]" :style="{ left: `${item.x}px`, top: `${item.y}px`, width: `${sizeOf(item).w}px`, height: `${sizeOf(item).h}px` }" @pointerdown="startMove($event, item)">
               <button v-for="side in (['top', 'right', 'bottom', 'left'] as PortSide[])" :key="side" :class="['connector-port', side]" :title="`Draw connector from ${side}`" @pointerdown="startConnection($event, item, side)" @pointerup="finishConnection($event, item, side)"><i></i></button>
+              <button v-if="item.drilldown" class="node-drill" title="Drill into this component" @pointerdown.stop @mousedown.stop @click.stop="onDrilldown(item.drilldown!)"><svg viewBox="0 0 10 6" width="10" height="6" aria-hidden="true"><path d="M1 1l4 3.6L9 1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
               <span class="drag-handle">⠿</span><input class="node-label" v-model="item.label" spellcheck="false" title="Click to rename" @pointerdown.stop @mousedown.stop @dblclick.stop @keydown.stop @keydown.enter="($event.target as HTMLInputElement).blur()" /><button class="node-clone" title="Clone component" @pointerdown.stop @click="cloneItem(item)">⧉</button><button class="node-remove" title="Remove" @pointerdown.stop @click="removeItem(item.id)">×</button>
+              <span class="node-resize" title="Drag to resize" @pointerdown.stop="startResize($event, item)" @pointerup="endMove"></span>
             </div>
             <div class="canvas-badge"><span>✦</span> Powered by Mermaid v2</div>
           </div>
@@ -1139,21 +1270,21 @@ button { color: inherit; }
 .app-shell { min-height: 100vh; display: flex; background: #f6f8f7; }
 .sidebar { width: 252px; flex: 0 0 252px; padding: 27px 18px 18px; border-right: 1px solid #dfe7e5; background: #fbfcfb; display: flex; flex-direction: column; }
 .brand { display: flex; align-items: center; gap: 11px; padding: 0 9px 28px; color: #132e35; text-decoration: none; font-size: 21px; font-weight: 700; letter-spacing: -.7px; }
-.brand-dot { color: #ff735d; }.brand em{font-style:normal;font-size:9px;color:#fff;background:#176566;padding:2px 5px;border-radius:5px;vertical-align:3px}.brand-mark { position: relative; width: 27px; height: 27px; display: inline-flex; align-items: center; justify-content: center; }
-.brand-mark i { position: absolute; width: 8px; height: 19px; border: 2px solid #1b6b6c; border-radius: 8px; transform: rotate(45deg); }.brand-mark i:nth-child(2){transform:rotate(-45deg)}.brand-mark i:nth-child(3){height:8px;width:8px;background:#ff735d;border:0}
+.brand-dot { color: #ff735d; }.brand em{font-style:normal;font-size:9px;color:#fff;background:#176566;padding:2px 5px;border-radius:5px;vertical-align:3px}.brand-mark { width: 30px; height: 30px; flex: 0 0 auto; display: inline-flex; border-radius: 9px; box-shadow: 0 4px 10px rgba(20,63,71,.22); }
+.brand-mark svg { width: 100%; height: 100%; display: block; border-radius: 9px; }
 .primary-nav { display: grid; gap: 5px; padding-bottom: 23px; border-bottom: 1px solid #e5ebea; }
 .nav-item { width: 100%; height: 42px; border: 0; background: transparent; border-radius: 9px; display: flex; align-items: center; gap: 12px; padding: 0 13px; font-size: 13px; font-weight: 600; cursor: pointer; color: #668087; text-align: left; }
 .nav-item:hover { background: #f0f5f3; }.nav-item.active { background: #e6f2ef; color: #176566; }.icon { font-size: 19px; width: 20px; text-align: center; }
 .library { padding: 23px 0; }.eyebrow { margin: 0 12px 12px; color: #95a5a7; font-size: 10px; font-weight: 700; letter-spacing: 1.4px; text-transform: uppercase; }
 .file-item { display: flex; width: 100%; gap: 11px; align-items: center; border: 1px solid transparent; background: transparent; border-radius: 10px; padding: 9px; text-align: left; cursor: pointer; }
 .file-item:hover, .file-item.active { background: #fff; border-color: #e0e8e6; box-shadow: 0 4px 16px rgba(35,75,72,.05); }.file-icon { width: 34px; height: 34px; border-radius: 8px; display:grid;place-items:center;background:#e8f1ff;color:#4a75bd;font-size:17px}.file-icon.sequence{background:#fff0e9;color:#df704f}
-.file-item > span:nth-child(2) { display:grid;gap:2px}.file-item strong{font-size:12px;font-weight:600}.file-item small,.profile small{font-size:10px;color:#91a0a2}.sidebar-footer{margin-top:auto}.upgrade-card{position:relative;overflow:hidden;background:#173f45;color:white;border-radius:14px;padding:17px;margin-bottom:13px}.upgrade-card:after{content:'';position:absolute;width:100px;height:100px;border:1px solid #47777a;border-radius:50%;right:-38px;top:-37px}.upgrade-card .sparkle{display:block;color:#ff806b;margin-bottom:12px}.upgrade-card strong{font-size:12px}.upgrade-card p{font-size:10px;color:#b7cbcd;line-height:1.5;margin:5px 0 13px}.upgrade-card button{background:none;border:0;padding:0;color:#d9eeee;font-size:10px;font-weight:700;cursor:pointer}.upgrade-card button span{color:#ff806b;margin-left:4px}.profile{width:100%;display:flex;align-items:center;gap:10px;border:0;background:transparent;text-align:left;padding:7px;border-radius:10px;cursor:pointer}.profile:hover{background:#f0f5f3}.profile-wrap{position:relative}.menu-backdrop{position:fixed;inset:0;z-index:40}.profile-menu{position:absolute;left:0;right:0;bottom:calc(100% + 8px);z-index:41;background:#fff;border:1px solid #e0e8e6;border-radius:12px;box-shadow:0 16px 40px rgba(24,52,49,.16);padding:6px}.profile-head{display:flex;align-items:center;gap:9px;padding:8px 9px 9px;border-bottom:1px solid #eef2f0;margin-bottom:5px}.profile-head>div{display:grid;gap:1px}.profile-head strong{font-size:11px;color:#21474b}.profile-head small{font-size:9px;color:#93a2a3}.profile-menu>button{display:flex;align-items:center;gap:9px;width:100%;border:0;background:transparent;border-radius:8px;padding:8px 9px;font-size:11px;color:#33545a;cursor:pointer;text-align:left}.profile-menu>button span{width:15px;text-align:center;color:#7d9693;font-size:12px}.profile-menu>button:hover{background:#f0f5f3}.profile-menu>button.danger{color:#c0573f}.profile-menu>button.danger span{color:#c0573f}.profile-foot{padding:7px 9px 3px;margin-top:4px;border-top:1px solid #eef2f0;font-size:8.5px;color:#9aabac}.whats-new .whatsnew-list{display:grid;gap:10px}.whatsnew-item{display:flex;gap:12px;align-items:flex-start;border:1px solid #e8eeec;border-radius:11px;padding:12px 13px;background:#fbfdfc}.whatsnew-icon{display:grid;place-items:center;flex:0 0 30px;width:30px;height:30px;border-radius:8px;background:#e6f2ef;color:#176566;font-size:14px}.whatsnew-item strong{display:block;font-size:12px;color:#21474b;margin-bottom:2px}.whatsnew-item p{margin:0;font-size:10.5px;line-height:1.5;color:#7c8e8f}.profile>span:nth-child(2){display:grid;gap:2px}.profile strong{font-size:11px}.avatar{display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:#f9d8cc;color:#b95d45;font-size:10px;font-weight:700}.more{margin-left:auto;color:#8b9b9e;font-size:10px}
+.file-item > span:nth-child(2) { display:grid;gap:2px}.file-item strong{font-size:12px;font-weight:600}.file-item small,.profile small{font-size:10px;color:#91a0a2}.sidebar-footer{margin-top:auto}.upgrade-card{position:relative;overflow:hidden;background:#173f45;color:white;border-radius:14px;padding:17px;margin-bottom:13px}.upgrade-card:after{content:'';position:absolute;width:100px;height:100px;border:1px solid #47777a;border-radius:50%;right:-38px;top:-37px}.upgrade-card .sparkle{display:block;color:#ff806b;margin-bottom:12px}.upgrade-card strong{font-size:12px}.upgrade-card p{font-size:10px;color:#b7cbcd;line-height:1.5;margin:5px 0 13px}.upgrade-card button{background:none;border:0;padding:0;color:#d9eeee;font-size:10px;font-weight:700;cursor:pointer}.upgrade-card button span{color:#ff806b;margin-left:4px}.profile{width:100%;display:flex;align-items:center;gap:10px;border:0;background:transparent;text-align:left;padding:7px;border-radius:10px;cursor:pointer}.profile:hover{background:#f0f5f3}.profile-wrap{position:relative}.menu-backdrop{position:fixed;inset:0;z-index:40}.profile-menu{position:absolute;left:0;right:0;bottom:calc(100% + 8px);z-index:41;background:#fff;border:1px solid #e0e8e6;border-radius:12px;box-shadow:0 16px 40px rgba(24,52,49,.16);padding:6px}.profile-head{display:flex;align-items:center;gap:9px;padding:8px 9px 9px;border-bottom:1px solid #eef2f0;margin-bottom:5px}.profile-head>div{display:grid;gap:1px}.profile-head strong{font-size:11px;color:#21474b}.profile-head small{font-size:9px;color:#93a2a3}.profile-menu>button{display:flex;align-items:center;gap:9px;width:100%;border:0;background:transparent;border-radius:8px;padding:8px 9px;font-size:11px;color:#33545a;cursor:pointer;text-align:left}.profile-menu>button span{width:15px;text-align:center;color:#7d9693;font-size:12px}.profile-menu>button:hover{background:#f0f5f3}.profile-menu>button.danger{color:#c0573f}.profile-menu>button.danger span{color:#c0573f}.profile-foot{padding:7px 9px 3px;margin-top:4px;border-top:1px solid #eef2f0;font-size:8.5px;color:#9aabac}.whats-new .whatsnew-list{display:grid;gap:10px}.whatsnew-item{display:flex;gap:12px;align-items:flex-start;border:1px solid #e8eeec;border-radius:11px;padding:12px 13px;background:#fbfdfc}.whatsnew-icon{display:grid;place-items:center;flex:0 0 30px;width:30px;height:30px;border-radius:8px;background:#e6f2ef;color:#176566;font-size:14px}.whatsnew-item strong{display:block;font-size:12px;color:#21474b;margin-bottom:2px}.whatsnew-item p{margin:0;font-size:10.5px;line-height:1.5;color:#7c8e8f}.profile>span:nth-child(2){display:grid;gap:2px}.profile strong{font-size:11px}.avatar{display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:#e7edeb;border:1px solid #d8e2df;flex:0 0 auto}.more{margin-left:auto;color:#8b9b9e;font-size:10px}
 .workspace { flex: 1; min-width: 0; display:flex;flex-direction:column;height:100vh; }.topbar{height:72px;flex:0 0 72px;background:#fff;border-bottom:1px solid #dfe7e5;display:flex;align-items:center;justify-content:space-between;padding:0 25px}.document-title{display:flex;align-items:center;gap:11px}.doc-icon{display:grid;place-items:center;width:34px;height:34px;border:1px solid #dce5e3;border-radius:9px;color:#377f7e}.document-title p{font-size:13px;font-weight:700;margin:0 0 3px}.document-title>div>span{font-size:9px;color:#95a3a5}.document-title i{display:inline-block;width:5px;height:5px;border-radius:50%;background:#43a97c;margin-right:4px}.top-actions{display:flex;align-items:center;gap:9px}.mode-select{height:34px;display:flex;align-items:center;border:1px solid #dae4e2;border-radius:8px;padding:0 8px}.mode-select select{border:0;outline:0;background:transparent;font-size:10px;color:#647b80}.live-dot{width:6px;height:6px;background:#37a779;border-radius:50%;margin-right:5px;box-shadow:0 0 0 3px #e1f4ec}.icon-button,.share-button{height:34px;border-radius:8px;cursor:pointer}.icon-button{width:36px;border:1px solid #dae4e2;background:#fff}.share-button{border:0;background:#e6644e;color:white;padding:0 14px;font-size:10px;font-weight:700;box-shadow:0 5px 13px rgba(219,90,68,.2)}.share-button span{margin-right:5px}.studio{padding:16px;display:grid;grid-template-columns:minmax(330px,.82fr) minmax(450px,1.18fr);gap:12px;min-height:0;flex:1}.pane{min-height:0;border:1px solid #dce5e3;border-radius:12px;background:#fff;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 6px 25px rgba(27,63,61,.035)}.pane-header{height:48px;flex:0 0 48px;border-bottom:1px solid #e3eae8;display:flex;align-items:center;justify-content:space-between;padding:0 15px}.pane-tabs{height:100%;display:flex;gap:22px}.pane-tabs button{position:relative;border:0;background:none;font-size:11px;color:#849598;cursor:pointer}.pane-tabs button.active{color:#1c555a;font-weight:700}.pane-tabs button.active:after{content:'';position:absolute;height:2px;background:#e66853;bottom:0;left:0;right:0;border-radius:2px}.language{font-size:9px;color:#91a0a2}.language i{display:inline-block;width:5px;height:5px;border-radius:50%;background:#4daca4;margin-right:4px}.code-editor{position:relative;display:flex;flex:1;min-height:0;background:#fbfcfc}.line-numbers{width:46px;padding:19px 13px;display:flex;flex-direction:column;text-align:right;color:#b1bdbc;font:11px/24px 'DM Mono',monospace;user-select:none;border-right:1px solid #edf1f0}.code-editor textarea{flex:1;resize:none;border:0;outline:0;background:transparent;padding:19px 17px;color:#33545a;font:11px/24px 'DM Mono',monospace;white-space:pre;overflow:auto}.code-editor textarea::selection{background:#d8eeea}.editor-footer{height:34px;border-top:1px solid #e4ebe9;display:flex;align-items:center;justify-content:space-between;padding:0 13px;color:#9aa8aa;font-size:9px}.status-dot{display:inline-block;width:6px;height:6px;background:#43a67b;border-radius:50%;margin-right:5px}.preview-header>div:first-child{display:flex;align-items:center;gap:8px}.preview-header strong{font-size:11px}.preview-header>div:first-child span{background:#e5f3ed;color:#388566;border-radius:9px;padding:2px 7px;font-size:8px;font-weight:700}.view-actions{display:flex;align-items:center}.view-actions button{border:0;background:transparent;min-width:26px;height:28px;color:#71878b;font-size:13px;cursor:pointer;border-radius:6px}.view-actions button:hover{background:#f0f4f3}.view-actions .zoom-value{font-size:9px;width:42px}.view-actions i{height:17px;width:1px;background:#e0e7e5;margin:0 5px}.canvas-wrap{position:relative;flex:1;min-height:0;overflow:hidden;background:#fafcfb;display:flex}.canvas-grid{position:absolute;inset:0;background-image:radial-gradient(#cfdcda 1px,transparent 1px);background-size:18px 18px;opacity:.65;mask-image:linear-gradient(to bottom,#000 60%,transparent)}.canvas-badge{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);padding:6px 10px;border:1px solid #dce5e3;border-radius:20px;background:rgba(255,255,255,.9);box-shadow:0 4px 15px rgba(34,72,69,.07);font-size:8px;color:#8b9b9d;white-space:nowrap}.canvas-badge span{color:#e86c57;margin-right:3px}
-.file-icon.workflow{background:#e9f6ef;color:#388c68}.file-icon.architecture{background:#f1edff;color:#725bb4}.toolbar-trigger{width:auto!important;padding:0 9px!important;font-size:9px!important;display:flex;align-items:center;gap:5px}.toolbar-trigger span{font-size:14px}.toolbar-trigger.active{background:#e6f2ef!important;color:#176566!important}.component-toolbar{height:66px;flex:0 0 66px;border-bottom:1px solid #dfe7e5;background:#f8fbfa;display:flex;align-items:center;gap:7px;padding:8px 13px;z-index:3}.toolbar-label{display:grid;gap:2px;margin-right:5px;min-width:90px}.toolbar-label span{font-size:10px;font-weight:700}.toolbar-label small{font-size:7px;color:#91a1a2}.component-toolbar>button{height:42px;min-width:65px;border:1px solid #dce6e3;background:#fff;border-radius:8px;display:flex;align-items:center;justify-content:center;gap:5px;padding:0 8px;font-size:8px;cursor:grab;box-shadow:0 2px 6px rgba(30,71,67,.04)}.component-toolbar>button:hover{border-color:#78aaa2;transform:translateY(-1px)}.component-glyph{font-size:16px;color:#2d7b77}.component-glyph.decision{color:#e27459}.component-glyph.terminal{color:#5a72bc}.component-glyph.data{color:#9a6bad}.component-glyph.note{color:#b2873e}.component-toolbar .clear-board{margin-left:auto;min-width:auto;box-shadow:none;background:transparent;border:0;color:#98a6a7}.component-toolbar .clear-board:disabled{opacity:.35}.toolbar-enter-active,.toolbar-leave-active{transition:all .18s ease}.toolbar-enter-from,.toolbar-leave-to{height:0;opacity:0}.canvas-component{position:absolute;z-index:4;width:124px;height:44px;border:1.5px solid #4a9189;border-radius:9px;background:linear-gradient(145deg,#fff,#f0f8f6);box-shadow:0 8px 20px rgba(31,83,77,.14);display:flex;align-items:center;gap:7px;padding:0 8px;color:#234d50;font-size:10px;font-weight:600;cursor:grab;touch-action:none;user-select:none}.canvas-component:active{cursor:grabbing;box-shadow:0 12px 26px rgba(31,83,77,.2)}.canvas-component.decision{border-color:#e27c63}.canvas-component.terminal{border-radius:22px;border-color:#657bc3}.canvas-component.data{border-color:#9875ad;background:linear-gradient(145deg,#fff,#f8f2fb)}.canvas-component.note{border-color:#c59a4c;background:#fffaf0}.drag-handle{color:#9aacab;font-size:13px}.canvas-component>span:nth-child(2){flex:1}.canvas-component button{border:0;background:none;color:#a1afaf;padding:2px;cursor:pointer;font-size:14px}.canvas-component button:hover{color:#dd654f}
+.file-icon.workflow{background:#e9f6ef;color:#388c68}.file-icon.architecture{background:#f1edff;color:#725bb4}.file-icon.drilldown{background:#e6f7f1;color:#1d8a73}.canvas-component.has-drill{box-shadow:0 8px 20px rgba(31,83,77,.14),0 0 0 1.5px var(--node-stroke,#4a9189)}.canvas-component .node-drill{position:absolute;z-index:8;top:-9px;right:-9px;width:20px;height:20px;border:2px solid #fff;border-radius:50%;background:var(--node-stroke,#5b6df6);color:#fff;font-size:11px;font-weight:700;line-height:1;display:grid;place-items:center;padding:0;cursor:pointer;box-shadow:0 3px 8px rgba(40,60,140,.32)}.canvas-component .node-drill:hover{transform:scale(1.12)}.drill-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 14px;border-bottom:1px solid #e3eae8;background:#f8fbfa}.drill-label{font-size:9px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;color:#1d8a73;background:#e6f7f1;padding:2px 7px;border-radius:6px}.drill-crumbs{display:flex;align-items:center;gap:4px;flex-wrap:wrap}.drill-crumbs button{border:0;background:none;font-size:11px;color:#6b8186;cursor:pointer;padding:3px 7px;border-radius:6px;font-weight:600}.drill-crumbs button:hover{background:#eef4f2;color:#274b50}.drill-crumbs button.active{color:#176566;background:#e6f2ef}.drill-sep{color:#aebcbb;font-size:11px}.drill-hint{margin-left:auto;font-size:9px;color:#9aabac}.toolbar-trigger{width:auto!important;padding:0 9px!important;font-size:9px!important;display:flex;align-items:center;gap:5px}.toolbar-trigger span{font-size:14px}.toolbar-trigger.active{background:#e6f2ef!important;color:#176566!important}.component-toolbar{height:66px;flex:0 0 66px;border-bottom:1px solid #dfe7e5;background:#f8fbfa;display:flex;align-items:center;gap:7px;padding:8px 13px;z-index:3}.toolbar-label{display:grid;gap:2px;margin-right:5px;min-width:90px}.toolbar-label span{font-size:10px;font-weight:700}.toolbar-label small{font-size:7px;color:#91a1a2}.component-toolbar>button{height:42px;min-width:65px;border:1px solid #dce6e3;background:#fff;border-radius:8px;display:flex;align-items:center;justify-content:center;gap:5px;padding:0 8px;font-size:8px;cursor:grab;box-shadow:0 2px 6px rgba(30,71,67,.04)}.component-toolbar>button:hover{border-color:#78aaa2;transform:translateY(-1px)}.component-glyph{font-size:16px;color:#2d7b77}.component-glyph.decision{color:#e27459}.component-glyph.terminal{color:#5a72bc}.component-glyph.data{color:#9a6bad}.component-glyph.note{color:#b2873e}.component-toolbar .clear-board{margin-left:auto;min-width:auto;box-shadow:none;background:transparent;border:0;color:#98a6a7}.component-toolbar .clear-board:disabled{opacity:.35}.toolbar-enter-active,.toolbar-leave-active{transition:all .18s ease}.toolbar-enter-from,.toolbar-leave-to{height:0;opacity:0}.canvas-component{position:absolute;z-index:4;width:124px;height:44px;border:1.5px solid #4a9189;border-radius:9px;background:linear-gradient(145deg,#fff,#f0f8f6);box-shadow:0 8px 20px rgba(31,83,77,.14);display:flex;align-items:center;gap:7px;padding:0 8px;color:#234d50;font-size:10px;font-weight:600;cursor:grab;touch-action:none;user-select:none}.canvas-component:active{cursor:grabbing;box-shadow:0 12px 26px rgba(31,83,77,.2)}.canvas-component.decision{border-color:#e27c63}.canvas-component.terminal{border-radius:22px;border-color:#657bc3}.canvas-component.data{border-color:#9875ad;background:linear-gradient(145deg,#fff,#f8f2fb)}.canvas-component.note{border-color:#c59a4c;background:#fffaf0}.drag-handle{color:#9aacab;font-size:13px}.canvas-component>span:nth-child(2){flex:1}.canvas-component button{border:0;background:none;color:#a1afaf;padding:2px;cursor:pointer;font-size:14px}.canvas-component button:hover{color:#dd654f}
 .config-panel{flex:1;min-height:0;overflow:auto;padding:18px 17px;display:grid;gap:20px;align-content:start;background:#fbfcfc}.config-group{display:grid;gap:7px}.config-label{margin:0;font-size:11px;font-weight:700;color:#274b50}.config-help{margin:0;font-size:9.5px;color:#90a0a1;line-height:1.5}.config-help code{font-family:'DM Mono',monospace;font-size:9px;color:#3f7c78;background:#eef4f2;padding:1px 4px;border-radius:4px}.seg{display:inline-flex;border:1px solid #dce6e3;border-radius:9px;overflow:hidden;background:#fff;width:fit-content}.seg button{border:0;background:transparent;padding:8px 13px;font-size:10px;font-weight:600;color:#6b8186;cursor:pointer;border-right:1px solid #eef2f0}.seg button:last-child{border-right:0}.seg button.active{background:#176566;color:#fff}.swatches{display:flex;flex-wrap:wrap;gap:7px}.swatch{display:flex;align-items:center;gap:6px;border:1.5px solid;border-radius:9px;padding:6px 10px 6px 7px;background:#fff;font-size:10px;font-weight:600;color:#3a565a;text-transform:capitalize;cursor:pointer;opacity:.62;transition:opacity .15s}.swatch.active{opacity:1;box-shadow:0 4px 12px rgba(40,80,76,.12)}.swatch span{width:13px;height:13px;border-radius:5px}.ai-select{width:100%;max-width:280px;border:1px solid #dce6e3;border-radius:9px;background:#fff;padding:9px 11px;font-size:11px;color:#2c4a4e;outline:none;cursor:pointer}.ai-select:focus{border-color:#7fb1aa}.ai-fields{display:grid;gap:7px;margin-top:3px;max-width:340px}.ai-fields input{border:1px solid #dae4e2;border-radius:8px;padding:8px 10px;font-size:10.5px;color:#2c4a4e;outline:none}.ai-fields input:focus{border-color:#7fb1aa}.ai-note{margin:2px 0 0;font-size:9px;color:#9aa8aa;line-height:1.5}.ai-note code,.config-help code{font-family:'DM Mono',monospace;font-size:9px;color:#3f7c78;background:#eef4f2;padding:1px 4px;border-radius:4px}.chat-empty-sub .link{border:0;background:none;padding:0;color:#1c6562;font:inherit;cursor:pointer;text-decoration:underline}
 .overlay{position:fixed;inset:0;z-index:20;background:rgba(20,46,44,.32);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;padding:34px}.sheet{width:min(760px,100%);max-height:84vh;overflow:auto;background:#fff;border-radius:18px;box-shadow:0 30px 80px rgba(18,46,44,.3);padding:22px}.sheet-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:18px}.sheet-head h2{margin:0 0 4px;font-size:16px;color:#173f45}.sheet-head p{margin:0;font-size:11px;color:#8b9b9d}.sheet-actions{display:flex;align-items:center;gap:8px}.ghost{border:1px solid #d7e2df;background:#fff;border-radius:8px;padding:8px 11px;font-size:10px;font-weight:700;color:#2c6f6b;cursor:pointer}.close{border:0;background:#f0f4f3;width:32px;height:32px;border-radius:8px;font-size:18px;color:#5d7377;cursor:pointer}.template-grid{display:grid;grid-template-columns:1fr 1fr;gap:13px}.template-card{border:1px solid #e0e8e6;border-radius:13px;background:#fbfdfc;padding:0;overflow:hidden;cursor:pointer;text-align:left;transition:border-color .15s,transform .15s}.template-card:hover{border-color:#7fb1aa;transform:translateY(-2px)}.template-thumb{height:150px;overflow:hidden;display:flex;align-items:center;justify-content:center;pointer-events:none;border-bottom:1px solid #e9efed;background:#fafcfb}.template-thumb .m2-diagram{padding:14px}.template-meta{padding:11px 14px;display:grid;gap:2px}.template-meta strong{font-size:12px;color:#21474b}.template-meta span{font-size:10px;color:#93a2a3}.saved-list{display:grid;gap:8px}.saved-empty{margin:0;padding:26px;text-align:center;color:#8b9b9d;font-size:11px;background:#f8fbfa;border:1px dashed #d8e3e0;border-radius:11px}.saved-row{display:flex;align-items:center;gap:11px;border:1px solid #e4ebe9;border-radius:11px;background:#fff;padding:11px 13px;cursor:pointer;text-align:left}.saved-row:hover{border-color:#7fb1aa;background:#fbfdfc}.saved-icon{display:grid;place-items:center;width:32px;height:32px;border-radius:8px;background:#e8f1ff;color:#4a75bd;font-size:15px}.saved-info{flex:1;display:grid;gap:2px}.saved-info strong{font-size:12px;color:#21474b}.saved-info small{font-size:10px;color:#93a2a3}.saved-open{font-size:10px;font-weight:700;color:#2c6f6b}.sheet-enter-active,.sheet-leave-active{transition:opacity .2s ease}.sheet-enter-active .sheet,.sheet-leave-active .sheet{transition:transform .2s ease}.sheet-enter-from,.sheet-leave-to{opacity:0}.sheet-enter-from .sheet,.sheet-leave-to .sheet{transform:translateY(14px) scale(.98)}
 .preview-title{display:flex;align-items:center;gap:8px}.preview-title .toolbar-trigger{width:auto!important;height:30px!important;margin-left:8px;padding:0 11px!important;border:1px solid #b8d4cf!important;background:#edf7f4!important;color:#176566!important;border-radius:8px;font-size:10px!important;font-weight:700;display:flex;align-items:center;gap:6px;box-shadow:0 2px 6px rgba(26,93,88,.08)}.preview-title .toolbar-trigger b{font-size:15px}.preview-title .toolbar-trigger small{font-size:8px;font-weight:500;color:#6f918d}.preview-title .toolbar-trigger:hover{background:#dff1ec!important;border-color:#82b5ac!important}.preview-title .toolbar-trigger.active{background:#176566!important;color:#fff!important;border-color:#176566!important}.preview-title .toolbar-trigger.active small{color:#bce0da}.template-grid{grid-template-columns:repeat(3,1fr)}
-.connection-layer{position:absolute;inset:0;width:100%;height:100%;z-index:3;overflow:visible;pointer-events:none}.connection-line{fill:none;stroke:#397f7a;stroke-width:2;stroke-linecap:round;filter:drop-shadow(0 2px 2px rgba(38,91,85,.13));pointer-events:none}.connection-line.draft{stroke:#e16b55;stroke-dasharray:5 5;marker-end:none}.connection-hit{fill:none;stroke:transparent;stroke-width:12}.connection-layer marker path{fill:#397f7a}.connector-port{position:absolute!important;z-index:7!important;width:14px!important;height:14px!important;min-width:14px!important;border:2px solid #fff!important;border-radius:50%!important;background:#397f7a!important;padding:0!important;box-shadow:0 0 0 1px #397f7a,0 2px 5px rgba(28,72,68,.2)!important;opacity:0;transition:opacity .12s,transform .12s;cursor:crosshair!important}.canvas-component:hover .connector-port,.connector-port:active{opacity:1}.connector-port:hover{transform:scale(1.25)}.connector-port.top{left:55px!important;top:-7px!important}.connector-port.right{right:-7px!important;top:15px!important}.connector-port.bottom{left:55px!important;bottom:-7px!important}.connector-port.left{left:-7px!important;top:15px!important}.connector-port i{display:none}.canvas-component .node-remove{position:static;border:0;background:none;color:#a1afaf;padding:2px;cursor:pointer;font-size:14px}.edge-remove{position:absolute;z-index:5;width:17px;height:17px;border:1px solid #cadbd8;border-radius:50%;background:#fff;color:#75908d;font-size:12px;line-height:12px;padding:0;transform:translate(-50%,-50%);opacity:0;cursor:pointer;box-shadow:0 2px 5px rgba(28,72,68,.12)}.canvas-wrap:hover .edge-remove{opacity:.72}.edge-remove:hover{opacity:1!important;color:#d45f4b;border-color:#e7a99d}.canvas-wrap:has(.connection-line.draft){cursor:crosshair}.canvas-component:has(.connector-port:active){cursor:crosshair}.canvas-component:has(.connector-port:active) .connector-port{opacity:1}
+.connection-layer{position:absolute;inset:0;width:100%;height:100%;z-index:3;overflow:visible;pointer-events:none}.connection-line{fill:none;stroke:#397f7a;stroke-width:2;stroke-linecap:round;filter:drop-shadow(0 2px 2px rgba(38,91,85,.13));pointer-events:none}.connection-line.draft{stroke:#e16b55;stroke-dasharray:5 5;marker-end:none}.connection-hit{fill:none;stroke:transparent;stroke-width:12}.connection-layer marker path{fill:#397f7a}.connector-port{position:absolute!important;z-index:7!important;width:14px!important;height:14px!important;min-width:14px!important;border:2px solid #fff!important;border-radius:50%!important;background:#397f7a!important;padding:0!important;box-shadow:0 0 0 1px #397f7a,0 2px 5px rgba(28,72,68,.2)!important;opacity:0;transition:opacity .12s,transform .12s;cursor:crosshair!important}.canvas-component:hover .connector-port,.connector-port:active{opacity:1}.connector-port:hover{transform:scale(1.25)}.connector-port.top{left:calc(50% - 7px)!important;top:-7px!important}.connector-port.right{right:-7px!important;top:calc(50% - 7px)!important}.connector-port.bottom{left:calc(50% - 7px)!important;bottom:-7px!important}.connector-port.left{left:-7px!important;top:calc(50% - 7px)!important}.canvas-component .node-resize{position:absolute;right:-3px;bottom:-3px;width:14px;height:14px;z-index:8;cursor:nwse-resize;opacity:0;transition:opacity .12s}.canvas-component:hover .node-resize{opacity:1}.canvas-component .node-resize::after{content:'';position:absolute;right:3px;bottom:3px;width:7px;height:7px;border-right:2px solid var(--node-stroke,#4a9189);border-bottom:2px solid var(--node-stroke,#4a9189);border-bottom-right-radius:2px}.connector-port i{display:none}.canvas-component .node-remove{position:static;border:0;background:none;color:#a1afaf;padding:2px;cursor:pointer;font-size:14px}.edge-remove{position:absolute;z-index:5;width:17px;height:17px;border:1px solid #cadbd8;border-radius:50%;background:#fff;color:#75908d;font-size:12px;line-height:12px;padding:0;transform:translate(-50%,-50%);opacity:0;cursor:pointer;box-shadow:0 2px 5px rgba(28,72,68,.12)}.canvas-wrap:hover .edge-remove{opacity:.72}.edge-remove:hover{opacity:1!important;color:#d45f4b;border-color:#e7a99d}.canvas-wrap:has(.connection-line.draft){cursor:crosshair}.canvas-component:has(.connector-port:active){cursor:crosshair}.canvas-component:has(.connector-port:active) .connector-port{opacity:1}
 .component-toolbar .sync-board{min-width:78px;color:#266f69;background:#eef7f5;border-color:#bcd8d3}.canvas-component .node-clone{position:static;border:0;background:none;color:#7d9693;padding:2px;cursor:pointer;font-size:12px}.canvas-component .node-clone:hover{color:#277a72}.canvas-component .node-label{flex:1;min-width:0;width:100%;border:0;background:transparent;font:inherit;color:inherit;padding:2px 5px;margin:0;border-radius:5px;outline:none;cursor:text;text-overflow:ellipsis}.canvas-component .node-label:hover{background:rgba(40,90,85,.07)}.canvas-component .node-label:focus{background:#fff;box-shadow:inset 0 0 0 1.5px var(--node-stroke,#4a9189)}.empty-canvas{position:absolute;inset:0;z-index:2;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#879b99;gap:5px;pointer-events:none}.empty-canvas span{font-size:25px;color:#4f928b}.empty-canvas strong{font-size:12px;color:#466d69}.empty-canvas small{font-size:9px}.edge-controls{position:absolute;z-index:6;display:flex;align-items:center;gap:3px;transform:translate(-50%,-50%);opacity:0;transition:opacity .12s}.canvas-wrap:hover .edge-controls{opacity:.82}.edge-controls:hover{opacity:1!important}.edge-controls .edge-move,.edge-controls .edge-remove{position:static;transform:none;opacity:1;width:17px;height:17px;border:1px solid #cadbd8;border-radius:50%;background:#fff;padding:0;box-shadow:0 2px 5px rgba(28,72,68,.12);font-size:8px;line-height:12px}.edge-controls .edge-move{color:#398078;cursor:move}.edge-controls .edge-remove{color:#8a9c9a;font-size:12px;cursor:pointer}.edge-controls .edge-remove:hover{color:#d45f4b;border-color:#e7a99d}
 .canvas-component.document{border-color:#4b87b8;border-radius:8px 8px 18px 8px}.canvas-component.subroutine{border-color:#7768b5;box-shadow:inset 5px 0 #eeeafd,inset -5px 0 #eeeafd,0 8px 20px rgba(31,83,77,.12)}.canvas-component.input{border-color:#a97848;transform:skew(-5deg)}.canvas-component.input>*{transform:skew(5deg)}.canvas-component.junction{width:44px;border-radius:50%;background:#245f61;color:#fff;border-color:#173f45}.canvas-component.junction>span:nth-child(2),.canvas-component.junction .drag-handle,.canvas-component.junction .node-clone{display:none}.canvas-component.group{border-style:dashed;background:rgba(255,255,255,.68);border-color:#78908d}.component-glyph.document{color:#4b87b8}.component-glyph.subroutine{color:#7768b5}.component-glyph.input{color:#a97848}.component-glyph.junction{color:#245f61}.component-glyph.group{color:#78908d}
 .source-diagram-hidden{visibility:hidden}.canvas-component.junction{width:124px;border-radius:22px}

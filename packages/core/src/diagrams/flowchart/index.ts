@@ -23,6 +23,29 @@ export const flowchartPlugin: DiagramPlugin = {
   },
 
   parse(text) {
-    return parseFlowchart(text);
+    // Pull out `click <id> "<target>"` directives (drill-down / links) before parsing,
+    // since the grammar doesn't model them, then attach them to the matching nodes.
+    const { clicks, stripped } = extractClicks(text);
+    const ir = parseFlowchart(stripped);
+    if (clicks.size) {
+      for (const node of ir.nodes) {
+        const target = clicks.get(node.id);
+        if (target) node.data = { ...node.data, drilldown: target };
+      }
+    }
+    return ir;
   },
 };
+
+const CLICK = /^\s*click\s+(\w+)\s+(?:"([^"]+)"|(\S+))/;
+
+function extractClicks(text: string): { clicks: Map<string, string>; stripped: string } {
+  const clicks = new Map<string, string>();
+  const kept: string[] = [];
+  for (const line of text.split('\n')) {
+    const m = CLICK.exec(line);
+    if (m) clicks.set(m[1], (m[2] ?? m[3]).trim());
+    else kept.push(line);
+  }
+  return { clicks, stripped: kept.join('\n') };
+}

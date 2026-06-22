@@ -66,7 +66,7 @@ async function renderOfficial(code: string, theme: Theme) {
 }
 function normalizeCompatibilitySyntax(code: string) {
   if (/^\s*swimlane\b/.test(code)) return code.replace(/^\s*swimlane\s+/, 'flowchart ');
-  if (/^\s*cynefin-beta\b/.test(code)) {
+  if (/^\s*cynefin(?:-beta)?\b/.test(code)) {
     const domains = new Set(['complex', 'complicated', 'clear', 'chaotic', 'confusion']);
     const output = ['flowchart TB']; let domain = ''; let index = 0;
     for (const raw of code.split('\n').slice(1)) {
@@ -78,7 +78,7 @@ function normalizeCompatibilitySyntax(code: string) {
     if (domain) output.push('end');
     return output.join('\n');
   }
-  if (/^\s*treeView-beta\b/.test(code)) {
+  if (/^\s*treeView(?:-beta)?\b/.test(code)) {
     const output = ['flowchart TB']; const stack: string[] = []; let index = 0;
     for (const raw of code.split('\n').slice(1)) {
       if (!raw.trim()) continue;
@@ -91,7 +91,7 @@ function normalizeCompatibilitySyntax(code: string) {
     }
     return output.join('\n');
   }
-  if (/^\s*venn-beta\b/.test(code)) {
+  if (/^\s*venn(?:-beta)?\b/.test(code)) {
     const out = ['flowchart LR']; let u = 0;
     for (const raw of code.split('\n').slice(1)) {
       const line = raw.trim();
@@ -103,7 +103,7 @@ function normalizeCompatibilitySyntax(code: string) {
     }
     return out.join('\n');
   }
-  if (/^\s*ishikawa-beta\b/.test(code)) {
+  if (/^\s*ishikawa(?:-beta)?\b/.test(code)) {
     const out = ['flowchart LR']; let effectId = ''; let cat = ''; let ci = 0; let li = 0;
     for (const raw of code.split('\n').slice(1)) {
       if (!raw.trim()) continue;
@@ -115,7 +115,7 @@ function normalizeCompatibilitySyntax(code: string) {
     }
     return out.join('\n');
   }
-  if (/^\s*wardley-beta\b/.test(code)) {
+  if (/^\s*wardley(?:-beta)?\b/.test(code)) {
     const out = ['flowchart TB']; const id = (s: string) => s.trim().replace(/\s+/g, '_');
     for (const raw of code.split('\n').slice(1)) {
       const line = raw.trim();
@@ -166,14 +166,21 @@ async function downloadPng() {
   URL.revokeObjectURL(source);
   const link = document.createElement('a'); link.download = 'mermaid-diagram.png'; link.href = canvas.toDataURL('image/png'); link.click();
 }
-defineExpose({ downloadSvg, downloadPng, getSvg });
+const emit = defineEmits<{ drilldown: [target: string] }>();
+function onSvgClick(event: MouseEvent) {
+  const el = (event.target as HTMLElement | null)?.closest?.('[data-drill]');
+  const target = el?.getAttribute('data-drill');
+  if (target) emit('drilldown', target);
+}
+
+defineExpose({ downloadSvg, downloadPng, getSvg, normalizeCompatibilitySyntax });
 watch(() => [props.code, props.mode, props.layout, props.theme, props.look], update, { immediate: true });
 </script>
 
 <template>
   <div class="m2-diagram">
     <div v-if="error" class="m2-error"><strong>Couldn’t render this diagram</strong><span>{{ error }}</span></div>
-    <div v-else class="m2-svg" :style="{ transform: `scale(${zoom / 100})` }" v-html="svg" />
+    <div v-else class="m2-svg" :style="{ transform: `scale(${zoom / 100})` }" v-html="svg" @click="onSvgClick" />
   </div>
 </template>
 

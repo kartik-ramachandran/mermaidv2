@@ -50,6 +50,12 @@ export function serializeFlowchart(ir: DiagramIR): string {
     if (!declared.has(n.id)) lines.push(`  ${ref(n.id)}`);
   }
 
+  // Preserve drill-down / link directives so canvas <-> code round-trips.
+  for (const n of ir.nodes) {
+    const drill = (n.data?.drilldown ?? n.data?.link) as string | undefined;
+    if (drill) lines.push(`  click ${n.id} "${drill}"`);
+  }
+
   return lines.join('\n');
 }
 

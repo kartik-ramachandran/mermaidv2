@@ -45,7 +45,15 @@ function renderNode(n: PositionedNode, t: Theme): string {
   }
   const highlight = plainTop ? `<path d="M${n.x + 16},${n.y + 1.5} H${n.x + n.width - 16}" stroke="#fff" stroke-opacity=".72" stroke-linecap="round"/>` : '';
   const icon = n.data?.icon ? `<text x="${n.x + 11}" y="${cy}" font-size="${Math.max(11, t.fontSize - 1)}" dominant-baseline="central">${escapeXml(String(n.data.icon))}</text>` : '';
-  return `<g filter="url(#nodeShadow)">${shape}${highlight}</g>${icon}<text x="${cx}" y="${cy}" fill="${t.nodeText}" font-weight="600" letter-spacing="-.18" text-anchor="middle" dominant-baseline="central">${escapeXml(n.label)}</text>`;
+  const body = `<g filter="url(#nodeShadow)">${shape}${highlight}</g>${icon}<text x="${cx}" y="${cy}" fill="${t.nodeText}" font-weight="600" letter-spacing="-.18" text-anchor="middle" dominant-baseline="central">${escapeXml(n.label)}</text>`;
+
+  // Drill-down / link node: mark it clickable and add a small badge in the corner.
+  const drill = (n.data?.drilldown ?? n.data?.link) as string | undefined;
+  if (!drill) return body;
+  const bx = n.x + n.width - 9;
+  const by = n.y + 9;
+  const badge = `<g transform="translate(${bx},${by})" pointer-events="none"><circle r="7.5" fill="${t.nodeStroke}"/><path d="M-2.6,-2.6 L2.4,2.4 M2.6,-1 V2.6 H-1" fill="none" stroke="#fff" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></g>`;
+  return `<g class="m2-drill" data-drill="${escapeXml(drill)}" style="cursor:pointer">${body}${badge}</g>`;
 }
 
 /** Architecture group: a dashed rounded container with an icon + title in the header. */
