@@ -87,3 +87,32 @@ proves the architectural point identically: the parser swap (regex → grammar) 
 - **Swappable layout** — `ElkLayout` and `SequenceLayout` both implement `LayoutEngine`; nothing downstream changed.
 - **Parser independence** — flowchart's parser became a real grammar with zero changes outside its folder.
 - **Generic renderer** — sequence lifelines ride on generic `decorations`, so the renderer stays diagram-agnostic.
+
+## Product integrations
+
+The Vue workspace now includes an **Integration Hub** backed by Mermaid's official community
+catalogue. It fetches the upstream list at runtime, so newly listed integrations appear without an
+app release. The hub is searchable, filterable by category, marks native Mermaid support, and links
+directly to each provider or plugin.
+
+Built-in interoperability:
+
+- Import `.mmd`, `.mermaid`, `.md`, and `.txt` diagram source.
+- Export SVG, 2× PNG, Markdown, or raw `.mmd` source.
+- Copy a shareable URL containing the diagram source (no server account required).
+- Native Mermaid Markdown works with GitHub, GitLab, Azure DevOps, Notion, Obsidian, and other
+  catalogue platforms.
+- AI assistance works with OpenAI-compatible APIs, OpenRouter, Ollama, LM Studio, and vLLM.
+- Projects and the latest 30 versions persist locally in the browser.
+
+Integration/API discovery:
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /capabilities` | Render-service diagram, layout, export, and AI capabilities |
+| `POST /validate` | Validate source and return diagram/node/edge metadata |
+| `POST /render` | Render source to SVG |
+| `POST /ai/generate` | Generate validated Mermaid source with an OpenAI-compatible model |
+| `GET /api/integrations` | Product integration metadata from the .NET API |
+| `POST /api/diagrams/validate` | Validation proxy through the .NET product tier |
+| `POST /api/ai/generate` | AI generation proxy through the .NET product tier |

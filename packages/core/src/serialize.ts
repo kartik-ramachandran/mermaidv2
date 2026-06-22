@@ -9,7 +9,8 @@ import type { DiagramIR, IRNode, NodeShape } from './ir/types.js';
  *   canvas --build--> DiagramIR --serialize--> Mermaid text --parse--> DiagramIR (round-trips)
  */
 
-const WRAP: Record<NodeShape, [string, string]> = {
+// Flowchart node shapes only — mindmap-specific shapes never appear in flowchart source.
+const WRAP: Partial<Record<NodeShape, [string, string]>> = {
   rect: ['[', ']'],
   round: ['(', ')'],
   stadium: ['([', '])'],
@@ -56,7 +57,7 @@ function declNode(node: IRNode | undefined, id: string): string {
   if (!node) return id;
   // If the label is just the id, emit the bare id (a rect with id-label round-trips fine).
   if (node.label === node.id && node.shape === 'rect') return node.id;
-  const [open, close] = WRAP[node.shape] ?? WRAP.rect;
+  const [open, close] = WRAP[node.shape] ?? ['[', ']'];
   return `${node.id}${open}${sanitizeLabel(node.label)}${close}`;
 }
 

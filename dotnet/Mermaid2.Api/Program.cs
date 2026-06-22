@@ -19,6 +19,13 @@ var app = builder.Build();
 app.UseCors();
 
 app.MapGet("/health", () => Results.Ok(new { ok = true, tier = "dotnet-api" }));
+app.MapGet("/api/integrations", () => Results.Ok(new
+{
+    editor = new[] { "GitHub", "GitLab", "Azure DevOps", "Notion", "Obsidian", "VS Code", "JetBrains", "Confluence" },
+    exports = new[] { "svg", "png", "markdown", "mmd" },
+    ai = new[] { "OpenAI-compatible", "OpenRouter", "Ollama", "LM Studio", "vLLM" },
+    communityCatalog = "https://mermaid.js.org/ecosystem/integrations-community.html"
+}));
 
 // POST /api/diagrams/render  { text }  ->  { svg }
 // In a real product this is where you'd check auth, look up the diagram by id,
@@ -45,7 +52,40 @@ app.MapPost("/api/diagrams/render", async (RenderRequest req, IHttpClientFactory
     }
 });
 
+app.MapPost("/api/diagrams/validate", async (RenderRequest req, IHttpClientFactory factory) =>
+{
+    if (string.IsNullOrWhiteSpace(req.Text)) return Results.BadRequest(new { valid = false, error = "text is required" });
+    var client = factory.CreateClient("render");
+    try
+    {
+        var upstream = await client.PostAsJsonAsync("/validate", new { text = req.Text });
+        var payload = await upstream.Content.ReadAsStringAsync();
+        return Results.Content(payload, "application/json", statusCode: (int)upstream.StatusCode);
+    }
+    catch (HttpRequestException)
+    {
+        return Results.Problem("Render service is unreachable.", statusCode: 503);
+    }
+});
+
+app.MapPost("/api/ai/generate", async (AiRequest req, IHttpClientFactory factory) =>
+{
+    if (string.IsNullOrWhiteSpace(req.Prompt)) return Results.BadRequest(new { error = "prompt is required" });
+    var client = factory.CreateClient("render");
+    try
+    {
+        var upstream = await client.PostAsJsonAsync("/ai/generate", new { prompt = req.Prompt, currentCode = req.CurrentCode });
+        var payload = await upstream.Content.ReadAsStringAsync();
+        return Results.Content(payload, "application/json", statusCode: (int)upstream.StatusCode);
+    }
+    catch (HttpRequestException)
+    {
+        return Results.Problem("AI/render service is unreachable.", statusCode: 503);
+    }
+});
+
 app.Run();
 
 record RenderRequest(string Text, object? Theme);
 record RenderResponse(string? Svg, string? Error);
+record AiRequest(string Prompt, string? CurrentCode);

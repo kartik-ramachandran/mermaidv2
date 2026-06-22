@@ -14,7 +14,16 @@
 
 export type Direction = 'TB' | 'BT' | 'LR' | 'RL';
 
-export type NodeShape = 'rect' | 'round' | 'stadium' | 'circle' | 'diamond';
+export type NodeShape =
+  | 'rect'
+  | 'round'
+  | 'stadium'
+  | 'circle'
+  | 'diamond'
+  // mindmap shapes
+  | 'hexagon'
+  | 'cloud'
+  | 'bang';
 
 /** Semantic node, before layout. No coordinates. */
 export interface IRNode {

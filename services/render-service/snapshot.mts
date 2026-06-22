@@ -19,10 +19,24 @@ const seq = `sequenceDiagram
   A-->>U: 200 OK
   U->>U: render`;
 
+const mindmap = `mindmap
+  root((Mermaid v2))
+    Origins
+      Long history
+      ::icon(★)
+    Diagrams
+      Flowchart[Flowchart]
+      Sequence(Sequence)
+      Mindmap{{Mindmap}}
+    Ideas
+      Cloudy)in the sky)
+      Boom)Bang(`;
+
 const items: [string, string][] = [
   ['flowchart-layered', await engine.render(flow)],
   ['flowchart-elk', await engine.render(flow, { layout: new ElkLayout() })],
   ['sequence', await engine.render(seq)],
+  ['mindmap', await engine.render(mindmap)],
 ];
 
 for (const [name, svg] of items) {

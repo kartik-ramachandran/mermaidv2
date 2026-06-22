@@ -28,11 +28,20 @@ function renderNode(n: PositionedNode, t: Theme): string {
   const cx = n.x + n.width / 2;
   const cy = n.y + n.height / 2;
   const isRound = n.shape === 'round' || n.shape === 'stadium' || n.shape === 'circle';
-  const shape = n.shape === 'diamond'
-    ? diamond(n, t)
-    : `<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="${isRound ? n.height / 2 : Math.max(12, t.cornerRadius)}" fill="url(#${isRound ? 'roundNode' : 'node'})" stroke="${t.nodeStroke}" stroke-opacity=".78" stroke-width="${t.strokeWidth}"/>`;
-  const highlight = n.shape === 'diamond' ? '' : `<path d="M${n.x + 16},${n.y + 1.5} H${n.x + n.width - 16}" stroke="#fff" stroke-opacity=".72" stroke-linecap="round"/>`;
-  return `<g filter="url(#nodeShadow)">${shape}${highlight}</g><text x="${cx}" y="${cy}" fill="${t.nodeText}" font-weight="600" letter-spacing="-.18" text-anchor="middle" dominant-baseline="central">${escapeXml(n.label)}</text>`;
+  let shape: string;
+  let plainTop = false; // rect-likes get a subtle top highlight
+  switch (n.shape) {
+    case 'diamond': shape = diamond(n, t); break;
+    case 'hexagon': shape = hexagon(n, t); break;
+    case 'cloud': shape = cloud(n, t); break;
+    case 'bang': shape = bang(n, t); break;
+    default:
+      shape = `<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="${isRound ? n.height / 2 : Math.max(12, t.cornerRadius)}" fill="url(#${isRound ? 'roundNode' : 'node'})" stroke="${t.nodeStroke}" stroke-opacity=".78" stroke-width="${t.strokeWidth}"/>`;
+      plainTop = true;
+  }
+  const highlight = plainTop ? `<path d="M${n.x + 16},${n.y + 1.5} H${n.x + n.width - 16}" stroke="#fff" stroke-opacity=".72" stroke-linecap="round"/>` : '';
+  const icon = n.data?.icon ? `<text x="${n.x + 11}" y="${cy}" font-size="${Math.max(11, t.fontSize - 1)}" dominant-baseline="central">${escapeXml(String(n.data.icon))}</text>` : '';
+  return `<g filter="url(#nodeShadow)">${shape}${highlight}</g>${icon}<text x="${cx}" y="${cy}" fill="${t.nodeText}" font-weight="600" letter-spacing="-.18" text-anchor="middle" dominant-baseline="central">${escapeXml(n.label)}</text>`;
 }
 
 function diamond(n: PositionedNode, t: Theme): string {
@@ -40,6 +49,45 @@ function diamond(n: PositionedNode, t: Theme): string {
   const cy = n.y + n.height / 2;
   const pts = [[cx, n.y], [n.x + n.width, cy], [cx, n.y + n.height], [n.x, cy]].map((p) => p.join(',')).join(' ');
   return `<polygon points="${pts}" fill="url(#decisionNode)" stroke="${t.nodeStroke}" stroke-width="${t.strokeWidth + .35}"/>`;
+}
+
+function hexagon(n: PositionedNode, t: Theme): string {
+  const cy = n.y + n.height / 2;
+  const inset = Math.min(n.height * 0.5, n.width * 0.16);
+  const pts = [
+    [n.x + inset, n.y], [n.x + n.width - inset, n.y], [n.x + n.width, cy],
+    [n.x + n.width - inset, n.y + n.height], [n.x + inset, n.y + n.height], [n.x, cy],
+  ].map((p) => p.join(',')).join(' ');
+  return `<polygon points="${pts}" fill="url(#node)" stroke="${t.nodeStroke}" stroke-opacity=".78" stroke-width="${t.strokeWidth}"/>`;
+}
+
+function cloud(n: PositionedNode, t: Theme): string {
+  const { x, y, width: w, height: h } = n;
+  const d = [
+    `M${x + w * 0.25},${y + h}`,
+    `C${x},${y + h} ${x},${y + h * 0.5} ${x + w * 0.18},${y + h * 0.46}`,
+    `C${x + w * 0.1},${y} ${x + w * 0.4},${y - h * 0.05} ${x + w * 0.46},${y + h * 0.2}`,
+    `C${x + w * 0.52},${y - h * 0.05} ${x + w * 0.78},${y} ${x + w * 0.74},${y + h * 0.26}`,
+    `C${x + w},${y + h * 0.16} ${x + w},${y + h * 0.62} ${x + w * 0.82},${y + h * 0.5}`,
+    `C${x + w},${y + h} ${x + w * 0.75},${y + h} ${x + w * 0.7},${y + h}`,
+    'Z',
+  ].join(' ');
+  return `<path d="${d}" fill="url(#roundNode)" stroke="${t.nodeStroke}" stroke-opacity=".7" stroke-width="${t.strokeWidth}"/>`;
+}
+
+function bang(n: PositionedNode, t: Theme): string {
+  const cx = n.x + n.width / 2;
+  const cy = n.y + n.height / 2;
+  const rx = n.width / 2;
+  const ry = n.height / 2;
+  const spikes = 14;
+  const pts: string[] = [];
+  for (let i = 0; i < spikes * 2; i++) {
+    const ang = (Math.PI / spikes) * i - Math.PI / 2;
+    const f = i % 2 === 0 ? 1 : 0.82;
+    pts.push(`${(cx + Math.cos(ang) * rx * f).toFixed(1)},${(cy + Math.sin(ang) * ry * f).toFixed(1)}`);
+  }
+  return `<polygon points="${pts.join(' ')}" fill="url(#decisionNode)" stroke="${t.nodeStroke}" stroke-width="${t.strokeWidth}"/>`;
 }
 
 function renderEdge(e: PositionedEdge, t: Theme): string {

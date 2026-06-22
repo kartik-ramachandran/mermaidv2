@@ -51,7 +51,19 @@ function downloadSvg() {
   const url = URL.createObjectURL(new Blob([svg.value], { type: 'image/svg+xml' }));
   const link = document.createElement('a'); link.href = url; link.download = 'mermaid-diagram.svg'; link.click(); URL.revokeObjectURL(url);
 }
-defineExpose({ downloadSvg });
+function getSvg() { return svg.value; }
+async function downloadPng() {
+  if (!svg.value) return;
+  const source = URL.createObjectURL(new Blob([svg.value], { type: 'image/svg+xml' }));
+  const image = new Image();
+  await new Promise<void>((resolve, reject) => { image.onload = () => resolve(); image.onerror = reject; image.src = source; });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, image.naturalWidth * 2); canvas.height = Math.max(1, image.naturalHeight * 2);
+  const context = canvas.getContext('2d')!; context.scale(2, 2); context.drawImage(image, 0, 0);
+  URL.revokeObjectURL(source);
+  const link = document.createElement('a'); link.download = 'mermaid-diagram.png'; link.href = canvas.toDataURL('image/png'); link.click();
+}
+defineExpose({ downloadSvg, downloadPng, getSvg });
 watch(() => [props.code, props.mode, props.layout, props.theme], update, { immediate: true });
 </script>
 

@@ -28,6 +28,27 @@ const server = createServer(async (req, res) => {
     return json(res, 200, { ok: true, diagrams: engine.registry.list(), ai: aiStatus() });
   }
 
+  if (req.method === 'GET' && req.url === '/capabilities') {
+    return json(res, 200, {
+      diagrams: engine.registry.list(),
+      formats: ['svg', 'png', 'markdown', 'mmd'],
+      layouts: ['auto', 'layered', 'elk'],
+      ai: aiStatus(),
+      endpoints: ['/render', '/validate', '/ai/generate'],
+    });
+  }
+
+  if (req.method === 'POST' && req.url === '/validate') {
+    try {
+      const { text } = await readJson(req);
+      if (typeof text !== 'string' || !text.trim()) return json(res, 400, { valid: false, error: 'text is required' });
+      const positioned = await engine.toPositioned(text);
+      return json(res, 200, { valid: true, type: positioned.type, nodes: positioned.nodes.length, edges: positioned.edges.length });
+    } catch (err) {
+      return json(res, 200, { valid: false, error: (err as Error).message });
+    }
+  }
+
   // AI assist: NL -> Mermaid. The model only PROPOSES text; we validate/render it
   // through the deterministic engine so the IR stays the source of truth.
   if (req.method === 'POST' && req.url === '/ai/generate') {

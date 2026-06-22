@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import MermaidDiagram from './MermaidDiagram.vue';
+import { integrationCatalogSource, loadCommunityIntegrations, type CommunityIntegration } from './integrationCatalog';
 import { serialize, toPositioned, type DiagramIR, type NodeShape, type Theme } from '@mermaid2/core';
 
 const SAMPLES = {
@@ -81,6 +82,18 @@ const SAMPLES = {
   F --> G{Validated?}
   G -->|Yes| E
   G -->|No| C`,
+  mindmap: `mindmap
+  root((Product vision))
+    Customer
+      Faster workflows
+      Better collaboration
+    Platform
+      Visual editor
+      Integrations
+      AI assist
+    Growth
+      Community
+      Templates`,
 };
 
 const code = ref(SAMPLES.flowchart);
@@ -117,12 +130,35 @@ let edgeDragId: number | null = null;
 const visualCanvas = ref(true);
 
 /* ---- LHS navigation + Config panel state (wires the previously-dead controls) ---- */
-const view = ref<'editor' | 'templates' | 'diagrams'>('editor');
+const view = ref<'editor' | 'templates' | 'diagrams' | 'integrations'>('editor');
 const navItems = [
   { id: 'editor', icon: '◇', label: 'Editor' },
   { id: 'templates', icon: '▦', label: 'Templates' },
   { id: 'diagrams', icon: '⌁', label: 'My diagrams' },
+  { id: 'integrations', icon: '⌘', label: 'Integrations' },
 ] as const;
+
+const integrations = ref<CommunityIntegration[]>([]);
+const integrationSearch = ref('');
+const integrationCategory = ref('All');
+const integrationsBusy = ref(false);
+const integrationsError = ref('');
+const integrationCategories = computed(() => ['All', ...new Set(integrations.value.map((item) => item.category))]);
+const visibleIntegrations = computed(() => {
+  const query = integrationSearch.value.trim().toLowerCase();
+  return integrations.value.filter((item) =>
+    (integrationCategory.value === 'All' || item.category === integrationCategory.value) &&
+    (!query || `${item.name} ${item.category}`.toLowerCase().includes(query)),
+  );
+});
+async function openView(id: typeof navItems[number]['id']) {
+  view.value = id;
+  if (id !== 'integrations' || integrations.value.length || integrationsBusy.value) return;
+  integrationsBusy.value = true; integrationsError.value = '';
+  try { integrations.value = await loadCommunityIntegrations(); }
+  catch (error) { integrationsError.value = (error as Error).message; }
+  finally { integrationsBusy.value = false; }
+}
 
 const editorTab = ref<'code' | 'config' | 'assist'>('code');
 
@@ -199,14 +235,40 @@ const TEMPLATE_META: Record<keyof typeof SAMPLES, { title: string; type: string 
   deployment: { title: 'Deployment pipeline', type: 'Engineering workflow' },
   support: { title: 'Support escalation', type: 'Sequence' },
   decision: { title: 'Idea prioritisation', type: 'Decision tree' },
+  mindmap: { title: 'Product vision', type: 'Mind map' },
 };
 
 const savedDiagrams = ref<{ id: number; name: string; type: string; code: string }[]>([]);
+const historySnapshots = ref<{ code: string; at: string }[]>([]);
+const exportOpen = ref(false);
+const shareStatus = ref('');
+const importInput = ref<HTMLInputElement>();
 let savedId = 1;
 function saveCurrent() {
   const meta = TEMPLATE_META[activeSample.value];
   savedDiagrams.value.unshift({ id: savedId++, name: meta.title, type: meta.type, code: code.value });
 }
+function downloadText(contents: string, filename: string, type = 'text/plain') {
+  const url = URL.createObjectURL(new Blob([contents], { type }));
+  const link = document.createElement('a'); link.href = url; link.download = filename; link.click(); URL.revokeObjectURL(url);
+}
+function exportSource() { downloadText(code.value, 'diagram.mmd', 'text/plain'); exportOpen.value = false; }
+function exportMarkdown() { downloadText(`\`\`\`mermaid\n${code.value}\n\`\`\`\n`, 'diagram.md', 'text/markdown'); exportOpen.value = false; }
+async function exportPng() { await preview.value?.downloadPng(); exportOpen.value = false; }
+async function shareDiagram() {
+  const bytes = new TextEncoder().encode(code.value);
+  let binary = ''; bytes.forEach((byte) => { binary += String.fromCharCode(byte); });
+  const url = `${location.origin}${location.pathname}#code=${encodeURIComponent(btoa(binary))}`;
+  await navigator.clipboard.writeText(url);
+  shareStatus.value = 'Link copied'; window.setTimeout(() => { shareStatus.value = ''; }, 1800);
+}
+async function importDiagram(event: Event) {
+  const file = (event.target as HTMLInputElement).files?.[0];
+  if (!file) return;
+  code.value = await file.text(); editorTab.value = 'code'; view.value = 'editor'; await syncCodeToCanvas();
+  (event.target as HTMLInputElement).value = '';
+}
+function restoreSnapshot(snapshot: { code: string }) { code.value = snapshot.code; syncCodeToCanvas(); }
 function openTemplate(name: keyof typeof SAMPLES) {
   loadSample(name);
   view.value = 'editor';
@@ -399,7 +461,30 @@ function cloneItem(item: CanvasItem) {
   canvasItems.value.push({ ...item, id: nextItemId++, label: `${item.label} copy`, x: item.x + 28, y: item.y + 28 });
 }
 function clearCanvas() { canvasItems.value = []; canvasEdges.value = []; connectionDraft.value = null; }
-onMounted(syncCodeToCanvas);
+let historyTimer: number | undefined;
+watch(code, () => {
+  window.clearTimeout(historyTimer);
+  historyTimer = window.setTimeout(() => {
+    if (historySnapshots.value[0]?.code === code.value) return;
+    historySnapshots.value.unshift({ code: code.value, at: new Date().toISOString() });
+    historySnapshots.value = historySnapshots.value.slice(0, 30);
+    localStorage.setItem('mermaid-v2-history', JSON.stringify(historySnapshots.value));
+  }, 900);
+});
+watch(savedDiagrams, (value) => localStorage.setItem('mermaid-v2-diagrams', JSON.stringify(value)), { deep: true });
+onMounted(async () => {
+  try {
+    savedDiagrams.value = JSON.parse(localStorage.getItem('mermaid-v2-diagrams') ?? '[]');
+    historySnapshots.value = JSON.parse(localStorage.getItem('mermaid-v2-history') ?? '[]');
+    savedId = Math.max(0, ...savedDiagrams.value.map((item) => item.id)) + 1;
+    const encoded = new URLSearchParams(location.hash.slice(1)).get('code');
+    if (encoded) {
+      const binary = atob(encoded); const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+      code.value = new TextDecoder().decode(bytes);
+    }
+  } catch { /* Invalid local/share data falls back to the starter diagram. */ }
+  await syncCodeToCanvas();
+});
 </script>
 
 <template>
@@ -411,7 +496,7 @@ onMounted(syncCodeToCanvas);
       </a>
 
       <nav class="primary-nav" aria-label="Main navigation">
-        <button v-for="item in navItems" :key="item.id" :class="['nav-item', { active: view === item.id }]" @click="view = item.id">
+        <button v-for="item in navItems" :key="item.id" :class="['nav-item', { active: view === item.id }]" @click="openView(item.id)">
           <span class="icon">{{ item.icon }}</span><span>{{ item.label }}</span>
         </button>
       </nav>
@@ -457,8 +542,19 @@ onMounted(syncCodeToCanvas);
               <option value="service">Render service</option>
             </select>
           </label>
+          <input ref="importInput" class="file-input" type="file" accept=".mmd,.mermaid,.md,.txt" @change="importDiagram" />
+          <button class="top-text-button" title="Import Mermaid source" @click="importInput?.click()">↑ Import</button>
           <button class="icon-button" title="Copy source" @click="copyCode">{{ copied ? '✓' : '⌘' }}</button>
-          <button class="share-button" @click="preview?.downloadSvg()"><span>↓</span> Export SVG</button>
+          <button class="top-text-button" @click="shareDiagram">{{ shareStatus || '↗ Share' }}</button>
+          <div class="export-menu">
+            <button class="share-button" @click="exportOpen = !exportOpen"><span>↓</span> Export <b>⌄</b></button>
+            <div v-if="exportOpen" class="export-popover">
+              <button @click="preview?.downloadSvg(); exportOpen = false"><span>◇</span><strong>SVG</strong><small>Editable vector</small></button>
+              <button @click="exportPng"><span>▧</span><strong>PNG</strong><small>2× image</small></button>
+              <button @click="exportMarkdown"><span>≋</span><strong>Markdown</strong><small>Mermaid code block</small></button>
+              <button @click="exportSource"><span>⌘</span><strong>Source</strong><small>.mmd file</small></button>
+            </div>
+          </div>
         </div>
       </header>
 
@@ -585,8 +681,8 @@ onMounted(syncCodeToCanvas);
         <div class="sheet">
           <header class="sheet-head">
             <div>
-              <h2>{{ view === 'templates' ? 'Templates' : 'My diagrams' }}</h2>
-              <p>{{ view === 'templates' ? 'Starter diagrams — click to open in the editor.' : 'Diagrams you saved this session.' }}</p>
+              <h2>{{ view === 'templates' ? 'Templates' : view === 'integrations' ? 'Integration Hub' : 'My diagrams' }}</h2>
+              <p>{{ view === 'templates' ? 'Starter diagrams — click to open in the editor.' : view === 'integrations' ? 'The complete live catalogue maintained by the Mermaid community.' : 'Diagrams saved in this workspace.' }}</p>
             </div>
             <div class="sheet-actions">
               <button v-if="view === 'diagrams'" class="ghost" @click="saveCurrent">＋ Save current</button>
@@ -601,6 +697,23 @@ onMounted(syncCodeToCanvas);
             </button>
           </div>
 
+          <div v-else-if="view === 'integrations'" class="integration-hub">
+            <div class="integration-tools">
+              <input v-model="integrationSearch" placeholder="Search GitHub, Notion, VS Code, Confluence…" />
+              <select v-model="integrationCategory"><option v-for="category in integrationCategories" :key="category">{{ category }}</option></select>
+              <a :href="integrationCatalogSource" target="_blank" rel="noreferrer">Source ↗</a>
+            </div>
+            <div class="integration-summary"><strong>{{ visibleIntegrations.length }}</strong> integrations <span v-if="integrations.length">from {{ integrationCategories.length - 1 }} categories</span></div>
+            <p v-if="integrationsBusy" class="integration-state">Loading the latest official catalogue…</p>
+            <p v-else-if="integrationsError" class="integration-state error">{{ integrationsError }} <button @click="integrations = []; openView('integrations')">Retry</button></p>
+            <div v-else class="integration-grid">
+              <a v-for="item in visibleIntegrations" :key="item.url" :href="item.url" target="_blank" rel="noreferrer" class="integration-card">
+                <span class="integration-logo">{{ item.name.slice(0, 1).toUpperCase() }}</span>
+                <span><strong>{{ item.name }}</strong><small>{{ item.category }}</small></span>
+                <em v-if="item.native">Native</em><b>↗</b>
+              </a>
+            </div>
+          </div>
           <div v-else class="saved-list">
             <p v-if="!savedDiagrams.length" class="saved-empty">No saved diagrams yet. Open one and click <strong>Save current</strong>.</p>
             <button v-for="d in savedDiagrams" :key="d.id" class="saved-row" @click="openSaved(d)">
@@ -608,6 +721,12 @@ onMounted(syncCodeToCanvas);
               <span class="saved-info"><strong>{{ d.name }}</strong><small>{{ d.type }} · {{ d.code.split('\n').length }} lines</small></span>
               <span class="saved-open">Open →</span>
             </button>
+            <div class="history-block">
+              <div class="history-title"><strong>Version history</strong><span>Last {{ historySnapshots.length }} edits</span></div>
+              <button v-for="snapshot in historySnapshots.slice(0, 10)" :key="snapshot.at" class="history-row" @click="restoreSnapshot(snapshot); view = 'editor'">
+                <span>{{ new Date(snapshot.at).toLocaleString() }}</span><small>{{ snapshot.code.split('\n')[0] }}</small><b>Restore</b>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -646,4 +765,7 @@ button { color: inherit; }
 .ai-pill{font-size:7px;font-weight:800;letter-spacing:.4px;background:linear-gradient(120deg,#6a5cf6,#e6644e);color:#fff;border-radius:5px;padding:1px 4px;vertical-align:1px;margin-left:3px}.assist-panel{flex:1;min-height:0;display:flex;flex-direction:column;background:#fbfcfc}.chat-scroll{flex:1;min-height:0;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:12px}.chat-empty{margin:auto;text-align:center;max-width:320px;display:grid;gap:7px}.chat-empty-title{margin:0;font-size:13px;font-weight:700;color:#274b50}.chat-empty-sub{margin:0;font-size:10px;line-height:1.55;color:#90a0a1}.chat-suggest{display:grid;gap:6px;margin-top:8px}.chat-suggest button{border:1px solid #dce6e3;background:#fff;border-radius:9px;padding:8px 11px;font-size:10.5px;color:#3a565a;cursor:pointer;text-align:left}.chat-suggest button:hover{border-color:#7fb1aa;background:#f6faf9}.chat-msg{display:flex;max-width:90%}.chat-msg.user{align-self:flex-end}.chat-msg.assistant{align-self:flex-start}.bubble{padding:9px 12px;border-radius:13px;font-size:11px;line-height:1.5}.chat-msg.user .bubble{background:#176566;color:#fff;border-bottom-right-radius:4px}.chat-msg.assistant .bubble{background:#fff;border:1px solid #e3eae8;color:#2c4a4e;border-bottom-left-radius:4px}.bubble p{margin:0}.chat-code{margin-top:8px;border:1px solid #e6ece9;border-radius:9px;overflow:hidden;background:#fbfcfc}.chat-code pre{margin:0;padding:10px;font:10px/1.55 'DM Mono',monospace;color:#33545a;white-space:pre-wrap;max-height:180px;overflow:auto}.insert-btn{width:100%;border:0;border-top:1px solid #e6ece9;background:#eef6f3;color:#1c6562;font-size:10px;font-weight:700;padding:8px;cursor:pointer}.insert-btn:hover{background:#e3f0ec}.thinking{display:flex;gap:4px}.thinking span{width:6px;height:6px;border-radius:50%;background:#9fb3b1;animation:blink 1.1s infinite both}.thinking span:nth-child(2){animation-delay:.2s}.thinking span:nth-child(3){animation-delay:.4s}@keyframes blink{0%,80%,100%{opacity:.25}40%{opacity:1}}.chat-input{flex:0 0 auto;display:flex;gap:8px;padding:11px;border-top:1px solid #e4ebe9;background:#fff}.chat-input input{flex:1;border:1px solid #dae4e2;border-radius:9px;padding:9px 11px;font-size:11px;outline:0;color:#2c4a4e}.chat-input input:focus{border-color:#7fb1aa}.chat-input button{border:0;background:#176566;color:#fff;border-radius:9px;padding:0 15px;font-size:11px;font-weight:700;cursor:pointer}.chat-input button:disabled{opacity:.4;cursor:default}
 @media(max-width:900px){.sidebar{width:74px;flex-basis:74px;padding:27px 11px}.brand>span:last-child,.nav-item span:last-child,.library,.upgrade-card,.profile>span:not(.avatar){display:none}.brand{padding-left:12px}.nav-item{justify-content:center;padding:0}.studio{grid-template-columns:1fr;overflow:auto}.pane{min-height:430px}.workspace{height:auto;min-height:100vh}.component-toolbar{overflow-x:auto}.toolbar-label{display:none}.template-grid{grid-template-columns:1fr 1fr}}
 @media(max-width:620px){.sidebar{display:none}.studio{padding:9px}.topbar{padding:0 12px}.mode-select,.icon-button{display:none}.studio{display:flex;flex-direction:column}.share-button{padding:0 10px}.document-title p{max-width:120px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+.integration-hub{display:grid;gap:12px}.integration-tools{display:flex;gap:8px;align-items:center;position:sticky;top:-22px;background:#fff;padding:4px 0 10px;z-index:2}.integration-tools input{flex:1;min-width:180px;height:36px;border:1px solid #d8e3e0;border-radius:9px;padding:0 11px;font-size:10px;outline:none}.integration-tools input:focus{border-color:#73aaa2;box-shadow:0 0 0 3px #e7f3f0}.integration-tools select{height:36px;max-width:180px;border:1px solid #d8e3e0;border-radius:9px;background:#fff;padding:0 8px;font-size:10px}.integration-tools a{font-size:9px;font-weight:700;color:#2b756f;text-decoration:none}.integration-summary{font-size:10px;color:#8a9b9c}.integration-summary strong{font-size:15px;color:#204c50;margin-right:3px}.integration-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.integration-card{min-width:0;display:flex;align-items:center;gap:9px;border:1px solid #e0e9e7;border-radius:10px;background:#fbfdfc;padding:9px;text-decoration:none;color:#244d50;transition:transform .15s,border-color .15s}.integration-card:hover{transform:translateY(-1px);border-color:#7fb1aa}.integration-logo{flex:0 0 30px;height:30px;border-radius:8px;background:#e6f2ef;color:#21706b;display:grid;place-items:center;font-size:11px;font-weight:800}.integration-card>span:nth-child(2){min-width:0;display:grid;gap:2px}.integration-card strong{font-size:9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.integration-card small{font-size:7px;color:#92a2a3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.integration-card em{margin-left:auto;background:#e1f3e9;color:#287d58;border-radius:8px;padding:2px 5px;font-size:7px;font-style:normal;font-weight:700}.integration-card b{font-size:9px;color:#9ba9aa}.integration-state{padding:30px;text-align:center;border:1px dashed #d8e3e0;border-radius:11px;color:#819493;font-size:10px}.integration-state.error{color:#a45245}.integration-state button{border:0;background:none;color:#26776f;text-decoration:underline;cursor:pointer}.sheet:has(.integration-hub){width:min(980px,100%)}
+@media(max-width:760px){.integration-grid{grid-template-columns:1fr 1fr}.integration-tools{flex-wrap:wrap}.integration-tools input{flex-basis:100%}}
+.file-input{display:none}.top-text-button{height:34px;border:1px solid #dae4e2;border-radius:8px;background:#fff;padding:0 10px;font-size:9px;font-weight:700;color:#527075;cursor:pointer}.top-text-button:hover{background:#f4f8f7}.export-menu{position:relative}.export-menu .share-button b{font-size:9px;margin-left:4px}.export-popover{position:absolute;z-index:30;right:0;top:41px;width:210px;background:#fff;border:1px solid #dce6e3;border-radius:12px;padding:6px;box-shadow:0 18px 45px rgba(22,57,54,.2);display:grid}.export-popover button{border:0;background:transparent;border-radius:8px;padding:8px;display:grid;grid-template-columns:28px 1fr;grid-template-rows:1fr 1fr;text-align:left;cursor:pointer}.export-popover button:hover{background:#f0f7f5}.export-popover button>span{grid-row:1/3;display:grid;place-items:center;width:24px;height:24px;border-radius:6px;background:#e8f3f0;color:#28766f}.export-popover strong{font-size:9px}.export-popover small{font-size:7px;color:#92a1a2}.history-block{display:grid;gap:5px;margin-top:10px;border-top:1px solid #e6ecea;padding-top:13px}.history-title{display:flex;align-items:center;justify-content:space-between;margin-bottom:3px}.history-title strong{font-size:10px}.history-title span{font-size:8px;color:#95a4a5}.history-row{display:grid;grid-template-columns:130px 1fr auto;gap:8px;align-items:center;border:0;border-radius:8px;background:#f7faf9;padding:8px;text-align:left;cursor:pointer}.history-row:hover{background:#edf5f3}.history-row span{font-size:8px;color:#5d777a}.history-row small{font:8px 'DM Mono',monospace;color:#8b9b9d;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.history-row b{font-size:8px;color:#28766f}
 </style>
