@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import MermaidDiagram from './MermaidDiagram.vue';
 import { integrationCatalogSource, loadCommunityIntegrations, type CommunityIntegration } from './integrationCatalog';
 import { serialize, toPositioned, type DiagramIR, type NodeShape, type Theme } from '@mermaid2/core';
@@ -241,6 +241,7 @@ const TEMPLATE_META: Record<keyof typeof SAMPLES, { title: string; type: string 
 const savedDiagrams = ref<{ id: number; name: string; type: string; code: string }[]>([]);
 const historySnapshots = ref<{ code: string; at: string }[]>([]);
 const exportOpen = ref(false);
+const exportMenu = ref<HTMLElement>();
 const shareStatus = ref('');
 const importInput = ref<HTMLInputElement>();
 let savedId = 1;
@@ -254,7 +255,39 @@ function downloadText(contents: string, filename: string, type = 'text/plain') {
 }
 function exportSource() { downloadText(code.value, 'diagram.mmd', 'text/plain'); exportOpen.value = false; }
 function exportMarkdown() { downloadText(`\`\`\`mermaid\n${code.value}\n\`\`\`\n`, 'diagram.md', 'text/markdown'); exportOpen.value = false; }
-async function exportPng() { await preview.value?.downloadPng(); exportOpen.value = false; }
+function escapeSvg(value: string) { return value.replace(/[<>&'\"]/g, (char) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;' })[char]!); }
+function buildCanvasSvg() {
+  const width = Math.max(720, ...canvasItems.value.map((item) => item.x + 180));
+  const height = Math.max(480, ...canvasItems.value.map((item) => item.y + 100));
+  const edges = canvasEdges.value.map((edge) => `<path d="${edgePath(edge)}" fill="none" stroke="#397f7a" stroke-width="2" marker-end="url(#arrow)"/>`).join('');
+  const nodes = canvasItems.value.map((item) => {
+    const fill = item.kind === 'note' ? '#fffaf0' : item.kind === 'data' ? '#f8f2fb' : '#f2f8f7';
+    const stroke = item.kind === 'decision' ? '#e27c63' : item.kind === 'terminal' ? '#657bc3' : '#4a9189';
+    const shape = item.kind === 'decision'
+      ? `<polygon points="${item.x + 62},${item.y} ${item.x + 124},${item.y + 22} ${item.x + 62},${item.y + 44} ${item.x},${item.y + 22}" fill="${fill}" stroke="${stroke}" stroke-width="1.5"/>`
+      : `<rect x="${item.x}" y="${item.y}" width="124" height="44" rx="${item.kind === 'terminal' ? 22 : 9}" fill="${fill}" stroke="${stroke}" stroke-width="1.5" filter="url(#shadow)"/>`;
+    return `${shape}<text x="${item.x + 62}" y="${item.y + 22}" text-anchor="middle" dominant-baseline="central" fill="#234d50" font-size="11" font-weight="600">${escapeSvg(item.label)}</text>`;
+  }).join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" font-family="Manrope,Arial,sans-serif"><defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#397f7a"/></marker><filter id="shadow"><feDropShadow dx="0" dy="5" stdDeviation="6" flood-color="#245f61" flood-opacity=".13"/></filter><pattern id="grid" width="18" height="18" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".7" fill="#d2dfdd"/></pattern></defs><rect width="100%" height="100%" fill="#fafcfb"/><rect width="100%" height="100%" fill="url(#grid)"/>${edges}${nodes}</svg>`;
+}
+function exportSvg() {
+  if (visualCanvas.value && canvasItems.value.length) downloadText(buildCanvasSvg(), 'mermaid-diagram.svg', 'image/svg+xml');
+  else preview.value?.downloadSvg();
+  exportOpen.value = false;
+}
+async function exportPng() {
+  if (!visualCanvas.value || !canvasItems.value.length) await preview.value?.downloadPng();
+  else {
+    const svg = buildCanvasSvg();
+    const source = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+    const image = new Image();
+    await new Promise<void>((resolve, reject) => { image.onload = () => resolve(); image.onerror = reject; image.src = source; });
+    const canvas = document.createElement('canvas'); canvas.width = image.naturalWidth * 2; canvas.height = image.naturalHeight * 2;
+    const context = canvas.getContext('2d')!; context.scale(2, 2); context.drawImage(image, 0, 0); URL.revokeObjectURL(source);
+    const link = document.createElement('a'); link.download = 'mermaid-diagram.png'; link.href = canvas.toDataURL('image/png'); link.click();
+  }
+  exportOpen.value = false;
+}
 async function shareDiagram() {
   const bytes = new TextEncoder().encode(code.value);
   let binary = ''; bytes.forEach((byte) => { binary += String.fromCharCode(byte); });
@@ -472,7 +505,13 @@ watch(code, () => {
   }, 900);
 });
 watch(savedDiagrams, (value) => localStorage.setItem('mermaid-v2-diagrams', JSON.stringify(value)), { deep: true });
+function closeExportOnOutside(event: PointerEvent) {
+  if (!exportMenu.value?.contains(event.target as Node)) exportOpen.value = false;
+}
+function closeExportOnEscape(event: KeyboardEvent) { if (event.key === 'Escape') exportOpen.value = false; }
 onMounted(async () => {
+  document.addEventListener('pointerdown', closeExportOnOutside);
+  document.addEventListener('keydown', closeExportOnEscape);
   try {
     savedDiagrams.value = JSON.parse(localStorage.getItem('mermaid-v2-diagrams') ?? '[]');
     historySnapshots.value = JSON.parse(localStorage.getItem('mermaid-v2-history') ?? '[]');
@@ -484,6 +523,10 @@ onMounted(async () => {
     }
   } catch { /* Invalid local/share data falls back to the starter diagram. */ }
   await syncCodeToCanvas();
+});
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', closeExportOnOutside);
+  document.removeEventListener('keydown', closeExportOnEscape);
 });
 </script>
 
@@ -546,10 +589,10 @@ onMounted(async () => {
           <button class="top-text-button" title="Import Mermaid source" @click="importInput?.click()">↑ Import</button>
           <button class="icon-button" title="Copy source" @click="copyCode">{{ copied ? '✓' : '⌘' }}</button>
           <button class="top-text-button" @click="shareDiagram">{{ shareStatus || '↗ Share' }}</button>
-          <div class="export-menu">
-            <button class="share-button" @click="exportOpen = !exportOpen"><span>↓</span> Export <b>⌄</b></button>
-            <div v-if="exportOpen" class="export-popover">
-              <button @click="preview?.downloadSvg(); exportOpen = false"><span>◇</span><strong>SVG</strong><small>Editable vector</small></button>
+          <div ref="exportMenu" class="export-menu">
+            <button class="share-button" :aria-expanded="exportOpen" aria-haspopup="menu" @click.stop="exportOpen = !exportOpen"><span>↓</span> Export <b :class="{ open: exportOpen }">⌄</b></button>
+            <div v-if="exportOpen" class="export-popover" role="menu" @click.stop>
+              <button role="menuitem" @click="exportSvg"><span>◇</span><strong>SVG</strong><small>Current visual canvas</small></button>
               <button @click="exportPng"><span>▧</span><strong>PNG</strong><small>2× image</small></button>
               <button @click="exportMarkdown"><span>≋</span><strong>Markdown</strong><small>Mermaid code block</small></button>
               <button @click="exportSource"><span>⌘</span><strong>Source</strong><small>.mmd file</small></button>
@@ -768,4 +811,5 @@ button { color: inherit; }
 .integration-hub{display:grid;gap:12px}.integration-tools{display:flex;gap:8px;align-items:center;position:sticky;top:-22px;background:#fff;padding:4px 0 10px;z-index:2}.integration-tools input{flex:1;min-width:180px;height:36px;border:1px solid #d8e3e0;border-radius:9px;padding:0 11px;font-size:10px;outline:none}.integration-tools input:focus{border-color:#73aaa2;box-shadow:0 0 0 3px #e7f3f0}.integration-tools select{height:36px;max-width:180px;border:1px solid #d8e3e0;border-radius:9px;background:#fff;padding:0 8px;font-size:10px}.integration-tools a{font-size:9px;font-weight:700;color:#2b756f;text-decoration:none}.integration-summary{font-size:10px;color:#8a9b9c}.integration-summary strong{font-size:15px;color:#204c50;margin-right:3px}.integration-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.integration-card{min-width:0;display:flex;align-items:center;gap:9px;border:1px solid #e0e9e7;border-radius:10px;background:#fbfdfc;padding:9px;text-decoration:none;color:#244d50;transition:transform .15s,border-color .15s}.integration-card:hover{transform:translateY(-1px);border-color:#7fb1aa}.integration-logo{flex:0 0 30px;height:30px;border-radius:8px;background:#e6f2ef;color:#21706b;display:grid;place-items:center;font-size:11px;font-weight:800}.integration-card>span:nth-child(2){min-width:0;display:grid;gap:2px}.integration-card strong{font-size:9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.integration-card small{font-size:7px;color:#92a2a3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.integration-card em{margin-left:auto;background:#e1f3e9;color:#287d58;border-radius:8px;padding:2px 5px;font-size:7px;font-style:normal;font-weight:700}.integration-card b{font-size:9px;color:#9ba9aa}.integration-state{padding:30px;text-align:center;border:1px dashed #d8e3e0;border-radius:11px;color:#819493;font-size:10px}.integration-state.error{color:#a45245}.integration-state button{border:0;background:none;color:#26776f;text-decoration:underline;cursor:pointer}.sheet:has(.integration-hub){width:min(980px,100%)}
 @media(max-width:760px){.integration-grid{grid-template-columns:1fr 1fr}.integration-tools{flex-wrap:wrap}.integration-tools input{flex-basis:100%}}
 .file-input{display:none}.top-text-button{height:34px;border:1px solid #dae4e2;border-radius:8px;background:#fff;padding:0 10px;font-size:9px;font-weight:700;color:#527075;cursor:pointer}.top-text-button:hover{background:#f4f8f7}.export-menu{position:relative}.export-menu .share-button b{font-size:9px;margin-left:4px}.export-popover{position:absolute;z-index:30;right:0;top:41px;width:210px;background:#fff;border:1px solid #dce6e3;border-radius:12px;padding:6px;box-shadow:0 18px 45px rgba(22,57,54,.2);display:grid}.export-popover button{border:0;background:transparent;border-radius:8px;padding:8px;display:grid;grid-template-columns:28px 1fr;grid-template-rows:1fr 1fr;text-align:left;cursor:pointer}.export-popover button:hover{background:#f0f7f5}.export-popover button>span{grid-row:1/3;display:grid;place-items:center;width:24px;height:24px;border-radius:6px;background:#e8f3f0;color:#28766f}.export-popover strong{font-size:9px}.export-popover small{font-size:7px;color:#92a1a2}.history-block{display:grid;gap:5px;margin-top:10px;border-top:1px solid #e6ecea;padding-top:13px}.history-title{display:flex;align-items:center;justify-content:space-between;margin-bottom:3px}.history-title strong{font-size:10px}.history-title span{font-size:8px;color:#95a4a5}.history-row{display:grid;grid-template-columns:130px 1fr auto;gap:8px;align-items:center;border:0;border-radius:8px;background:#f7faf9;padding:8px;text-align:left;cursor:pointer}.history-row:hover{background:#edf5f3}.history-row span{font-size:8px;color:#5d777a}.history-row small{font:8px 'DM Mono',monospace;color:#8b9b9d;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.history-row b{font-size:8px;color:#28766f}
+.topbar{position:relative;z-index:40;overflow:visible}.studio{position:relative;z-index:1}.export-menu{z-index:45}.export-menu .share-button{min-width:104px;display:flex;align-items:center;justify-content:center;gap:5px}.export-menu .share-button b{display:inline-block;transition:transform .15s ease}.export-menu .share-button b.open{transform:rotate(180deg)}.export-popover{z-index:100;transform-origin:top right;animation:export-in .14s ease-out}@keyframes export-in{from{opacity:0;transform:translateY(-5px) scale(.97)}to{opacity:1;transform:none}}
 </style>
