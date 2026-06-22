@@ -15,12 +15,14 @@ const props = withDefaults(
     apiBase?: string;
     zoom?: number;
     layout?: 'auto' | 'layered' | 'elk';
+    look?: 'classic' | 'handDrawn';
     theme?: Theme;
   }>(),
-  { mode: 'local', apiBase: 'http://localhost:5080', zoom: 100, layout: 'auto' },
+  { mode: 'local', apiBase: 'http://localhost:5080', zoom: 100, layout: 'auto', look: 'classic' },
 );
 const svg = ref('');
 const error = ref('');
+let renderId = 0;
 
 function layoutEngine(): LayoutEngine | undefined {
   if (props.layout === 'layered') return new LayeredLayout();
@@ -31,14 +33,79 @@ function layoutEngine(): LayoutEngine | undefined {
 async function update() {
   error.value = '';
   try {
-    svg.value =
-      props.mode === 'service'
-        ? await viaService(props.code)
-        : await renderLocal(props.code, { layout: layoutEngine(), theme: props.theme ?? modernTheme });
+    if (props.mode === 'service') {
+      try { svg.value = await viaService(props.code); }
+      catch { svg.value = await renderOfficial(props.code, props.theme ?? modernTheme); }
+    } else {
+      try {
+        svg.value = await renderLocal(props.code, { layout: layoutEngine(), theme: props.theme ?? modernTheme });
+      } catch {
+        svg.value = await renderOfficial(props.code, props.theme ?? modernTheme);
+      }
+    }
   } catch (e) {
     error.value = (e as Error).message;
     svg.value = '';
   }
+}
+async function renderOfficial(code: string, theme: Theme) {
+  const { default: mermaid } = await import('mermaid');
+  mermaid.initialize({
+    startOnLoad: false,
+    securityLevel: 'strict',
+    theme: 'base',
+    look: props.look,
+    themeVariables: {
+      background: theme.background, primaryColor: theme.nodeFill, primaryBorderColor: theme.nodeStroke,
+      primaryTextColor: theme.nodeText, lineColor: theme.edgeStroke, secondaryColor: theme.nodeFill,
+      tertiaryColor: theme.background, fontFamily: theme.fontFamily, fontSize: `${theme.fontSize}px`,
+    },
+  });
+  const result = await mermaid.render(`mermaid-v2-${++renderId}`, normalizeCompatibilitySyntax(code));
+  return result.svg;
+}
+function normalizeCompatibilitySyntax(code: string) {
+  if (/^\s*swimlane\b/.test(code)) return code.replace(/^\s*swimlane\s+/, 'flowchart ');
+  if (/^\s*cynefin-beta\b/.test(code)) {
+    const domains = new Set(['complex', 'complicated', 'clear', 'chaotic', 'confusion']);
+    const output = ['flowchart TB']; let domain = ''; let index = 0;
+    for (const raw of code.split('\n').slice(1)) {
+      const value = raw.trim();
+      if (!value || value.startsWith('title ')) continue;
+      if (domains.has(value)) { if (domain) output.push('end'); domain = value; output.push(`subgraph ${domain}[${domain[0].toUpperCase() + domain.slice(1)}]`); continue; }
+      if (domain) output.push(`cy${index++}[${JSON.stringify(value.replace(/^"|"$/g, ''))}]`);
+    }
+    if (domain) output.push('end');
+    return output.join('\n');
+  }
+  if (/^\s*treeView-beta\b/.test(code)) {
+    const output = ['flowchart TB']; const stack: string[] = []; let index = 0;
+    for (const raw of code.split('\n').slice(1)) {
+      if (!raw.trim()) continue;
+      const marker = Math.max(raw.lastIndexOf('├'), raw.lastIndexOf('└'));
+      const depth = marker < 0 ? 0 : Math.floor(marker / 4);
+      const label = raw.slice(marker < 0 ? 0 : marker + 3).trim();
+      const id = `tree${index++}`; output.push(`${id}[${JSON.stringify(label)}]`);
+      if (depth > 0 && stack[depth - 1]) output.push(`${stack[depth - 1]} --> ${id}`);
+      stack[depth] = id; stack.length = depth + 1;
+    }
+    return output.join('\n');
+  }
+  if (!/^\s*zenuml\b/.test(code)) return code;
+  const lines = code.split('\n').slice(1);
+  const participants: string[] = [];
+  const messages: string[] = [];
+  let title = '';
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith('title ')) { title = line.slice(6); continue; }
+    const actor = /^@\w+\s+(\w+)/.exec(line);
+    if (actor) { participants.push(`participant ${actor[1]}`); continue; }
+    const message = /^(\w+)->(\w+):\s*(.+)$/.exec(line);
+    if (message) messages.push(`${message[1]}->>${message[2]}: ${message[3]}`);
+  }
+  return ['sequenceDiagram', ...(title ? [`title ${title}`] : []), ...participants, ...messages].join('\n');
 }
 async function viaService(code: string) {
   const res = await fetch(`${props.apiBase}/api/diagrams/render`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: code }) });
@@ -64,7 +131,7 @@ async function downloadPng() {
   const link = document.createElement('a'); link.download = 'mermaid-diagram.png'; link.href = canvas.toDataURL('image/png'); link.click();
 }
 defineExpose({ downloadSvg, downloadPng, getSvg });
-watch(() => [props.code, props.mode, props.layout, props.theme], update, { immediate: true });
+watch(() => [props.code, props.mode, props.layout, props.theme, props.look], update, { immediate: true });
 </script>
 
 <template>

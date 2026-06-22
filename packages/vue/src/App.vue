@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import MermaidDiagram from './MermaidDiagram.vue';
 import { integrationCatalogSource, loadCommunityIntegrations, type CommunityIntegration } from './integrationCatalog';
-import { serialize, toPositioned, type DiagramIR, type NodeShape, type Theme } from '@mermaid2/core';
+import { ElkLayout, LayeredLayout, serialize, toPositioned, type DiagramIR, type LayoutEngine, type NodeShape, type Theme } from '@mermaid2/core';
 
 const SAMPLES = {
   flowchart: `flowchart TD
@@ -25,12 +25,13 @@ const SAMPLES = {
   B -->|Needs work| D[Revise brief]
   D --> B
   C --> E(Shipped)`,
-  architecture: `flowchart TB
-  UI[Web application] --> API(API gateway)
-  API --> AUTH{Identity}
-  API --> DATA[Data layer]
-  AUTH --> DATA
-  DATA --> JOBS(Background jobs)`,
+  architecture: `architecture-beta
+  group api(cloud)[Application]
+  service db(database)[Database] in api
+  service cache(disk)[Cache] in api
+  service server(server)[API server] in api
+  db:L -- R:server
+  cache:T -- B:server`,
   onboarding: `flowchart LR
   A(Welcome) --> B[Create profile]
   B --> C{Team or solo?}
@@ -94,6 +95,212 @@ const SAMPLES = {
     Growth
       Community
       Templates`,
+  classDiagram: `classDiagram
+  class User {
+    +String name
+    +login()
+  }
+  class Workspace {
+    +String title
+    +invite()
+  }
+  User "1" --> "many" Workspace : owns`,
+  stateDiagram: `stateDiagram-v2
+  [*] --> Draft
+  Draft --> Review : Submit
+  Review --> Draft : Request changes
+  Review --> Published : Approve
+  Published --> [*]`,
+  entityRelationship: `erDiagram
+  CUSTOMER ||--o{ ORDER : places
+  ORDER ||--|{ LINE_ITEM : contains
+  PRODUCT ||--o{ LINE_ITEM : appears_in
+  CUSTOMER { string name string email }
+  ORDER { int id date created_at }`,
+  userJourney: `journey
+  title New customer onboarding
+  section Discover
+    Visit landing page: 5: Customer
+    Compare plans: 3: Customer
+  section Activate
+    Create workspace: 4: Customer
+    Invite the team: 5: Customer`,
+  gantt: `gantt
+  title Product launch
+  dateFormat YYYY-MM-DD
+  section Design
+  Research :done, a1, 2026-06-01, 5d
+  Prototype :active, a2, after a1, 7d
+  section Build
+  Implementation :a3, after a2, 10d
+  Release :milestone, after a3, 0d`,
+  pie: `pie showData
+  title Traffic sources
+  "Organic" : 42
+  "Referral" : 28
+  "Paid" : 18
+  "Direct" : 12`,
+  quadrant: `quadrantChart
+  title Initiatives by reach and impact
+  x-axis Low reach --> High reach
+  y-axis Low impact --> High impact
+  quadrant-1 Invest
+  quadrant-2 Strategic
+  quadrant-3 Avoid
+  quadrant-4 Opportunistic
+  Platform: [0.78, 0.82]
+  Mobile: [0.62, 0.70]
+  Rebrand: [0.28, 0.35]`,
+  requirement: `requirementDiagram
+  requirement secure_login {
+    id: 1
+    text: Users must authenticate securely
+    risk: high
+    verifymethod: test
+  }
+  element auth_service {
+    type: service
+    docRef: auth/design
+  }
+  auth_service - satisfies -> secure_login`,
+  gitgraph: `gitGraph
+  commit id: "Initial"
+  branch develop
+  checkout develop
+  commit id: "Feature"
+  checkout main
+  merge develop
+  commit id: "Release"`,
+  c4: `C4Context
+  title System context
+  Person(customer, "Customer", "Uses the product")
+  System(app, "Mermaid v2", "Creates diagrams")
+  System_Ext(github, "GitHub", "Stores source")
+  Rel(customer, app, "Creates diagrams")
+  Rel(app, github, "Publishes")`,
+  timeline: `timeline
+  title Mermaid v2 roadmap
+  2026 Q2 : Visual editor
+          : Modern renderer
+  2026 Q3 : Collaboration
+          : Plugin marketplace
+  2026 Q4 : Enterprise integrations`,
+  zenuml: `zenuml
+  title Checkout request
+  @Actor Customer
+  @Boundary Web
+  @Database Store
+  Customer->Web: Submit order
+  Web->Store: Save order
+  Store->Web: Confirm
+  Web->Customer: Receipt`,
+  sankey: `sankey
+  Visitors,Sign ups,840
+  Sign ups,Activated,530
+  Sign ups,Dropped,310
+  Activated,Paid,220
+  Activated,Free,310`,
+  xyChart: `xychart
+  title "Monthly adoption"
+  x-axis [Jan, Feb, Mar, Apr, May, Jun]
+  y-axis "Teams" 0 --> 120
+  bar [20, 35, 48, 64, 88, 110]
+  line [18, 32, 52, 70, 92, 118]`,
+  blockDiagram: `block
+  columns 3
+  client["Client"]
+  api["API"]
+  db[("Database")]
+  client --> api
+  api --> db`,
+  packet: `packet
+  title API Packet
+  0-15: "Source Port"
+  16-31: "Destination Port"
+  32-63: "Sequence Number"
+  64-95: "Payload"`,
+  kanban: `kanban
+  backlog[Backlog]
+    research[Customer research]
+    specs[Write specifications]
+  doing[In progress]
+    build[Build visual editor]
+  done[Done]
+    design[Design system]`,
+  radar: `radar-beta
+  title Product capability
+  axis ux["UX"], speed["Speed"], plugins["Plugins"]
+  axis export["Export"], ai["AI"]
+  curve current["Current"]{85, 90, 70, 80, 75}
+  curve target["Target"]{95, 95, 95, 90, 90}
+  max 100
+  min 0`,
+  treemap: `treemap-beta
+  "Platform"
+    "Editor": 35
+    "Renderer": 25
+    "Integrations": 20
+  "Growth"
+    "Templates": 12
+    "Community": 8`,
+  swimlanes: `swimlane LR
+  subgraph Customer
+    request[Request service]
+    receive[Receive update]
+  end
+  subgraph Support
+    triage[Triage request]
+    answer[Send answer]
+  end
+  request --> triage --> answer --> receive`,
+  eventModeling: `eventmodeling
+  timeframe 01 ui CartUI
+  timeframe 02 command AddItem { description: string }
+  timeframe 03 event ItemAdded { description: string }
+  timeframe 04 readmodel UpdatedCart`,
+  venn: `venn-beta
+  title "Team capabilities"
+  set Design
+  set Engineering
+  union Design,Engineering["Product"]`,
+  ishikawa: `ishikawa-beta
+  Slow delivery
+  Process
+    Manual approvals
+    Unclear ownership
+  Platform
+    Build time
+    Test instability
+  Team
+    Context switching`,
+  wardley: `wardley-beta
+  title Product Value Chain
+  anchor Customer [0.95, 0.65]
+  component Editor [0.78, 0.62]
+  component Renderer [0.58, 0.72]
+  component Compute [0.30, 0.82]
+  Customer -> Editor
+  Editor -> Renderer
+  Renderer -> Compute`,
+  cynefin: `cynefin-beta
+  title Product decisions
+  complex
+    "Explore a new market"
+  complicated
+    "Scale the architecture"
+  clear
+    "Fix a known bug"
+  chaotic
+    "Restore an outage"
+  confusion
+    "Unclassified request"`,
+  treeView: `treeView-beta
+  ├── packages/
+  │   ├── core/
+  │   └── vue/
+  ├── services/
+  │   └── render-service/
+  └── README.md`,
 };
 
 const code = ref(SAMPLES.flowchart);
@@ -208,6 +415,7 @@ async function insertFromChat(c: string) {
 }
 // Config drives the actual engine: layout swaps the LayoutEngine, theme swaps render tokens.
 const layoutChoice = ref<'auto' | 'layered' | 'elk'>('auto');
+const lookChoice = ref<'classic' | 'handDrawn'>('classic');
 const layoutOptions = [
   { id: 'auto', label: 'Auto', hint: "Plugin's preferred layout" },
   { id: 'elk', label: 'ELK', hint: 'Orthogonal graph routing' },
@@ -223,6 +431,19 @@ const THEMES: Record<string, Theme> = {
 };
 const themeChoice = ref<keyof typeof THEMES>('aurora');
 const themeObject = computed(() => THEMES[themeChoice.value]);
+const canvasThemeVars = computed(() => ({
+  '--canvas-bg': themeObject.value.background,
+  '--node-fill': themeObject.value.nodeFill,
+  '--node-stroke': themeObject.value.nodeStroke,
+  '--node-text': themeObject.value.nodeText,
+  '--edge-stroke': themeObject.value.edgeStroke,
+}));
+function selectedLayout(): LayoutEngine | undefined {
+  if (layoutChoice.value === 'elk') return new ElkLayout();
+  if (layoutChoice.value === 'layered') return new LayeredLayout();
+  return undefined;
+}
+async function setLayout(id: 'auto' | 'layered' | 'elk') { layoutChoice.value = id; await syncCodeToCanvas(); }
 
 const TEMPLATE_META: Record<keyof typeof SAMPLES, { title: string; type: string }> = {
   flowchart: { title: 'User journey', type: 'Flowchart' },
@@ -236,7 +457,39 @@ const TEMPLATE_META: Record<keyof typeof SAMPLES, { title: string; type: string 
   support: { title: 'Support escalation', type: 'Sequence' },
   decision: { title: 'Idea prioritisation', type: 'Decision tree' },
   mindmap: { title: 'Product vision', type: 'Mind map' },
+  classDiagram: { title: 'Domain model', type: 'Class diagram' },
+  stateDiagram: { title: 'Publishing lifecycle', type: 'State diagram' },
+  entityRelationship: { title: 'Commerce data', type: 'Entity relationship' },
+  userJourney: { title: 'Customer onboarding', type: 'User journey' },
+  gantt: { title: 'Product launch', type: 'Gantt' },
+  pie: { title: 'Traffic sources', type: 'Pie chart' },
+  quadrant: { title: 'Initiative portfolio', type: 'Quadrant chart' },
+  requirement: { title: 'Secure login', type: 'Requirement diagram' },
+  gitgraph: { title: 'Release branches', type: 'Git graph' },
+  c4: { title: 'System context', type: 'C4 diagram' },
+  timeline: { title: 'Product roadmap', type: 'Timeline' },
+  zenuml: { title: 'Checkout request', type: 'ZenUML' },
+  sankey: { title: 'Conversion funnel', type: 'Sankey' },
+  xyChart: { title: 'Monthly adoption', type: 'XY chart' },
+  blockDiagram: { title: 'Service blocks', type: 'Block diagram' },
+  packet: { title: 'API packet', type: 'Packet diagram' },
+  kanban: { title: 'Delivery board', type: 'Kanban' },
+  radar: { title: 'Product capability', type: 'Radar chart' },
+  treemap: { title: 'Product investment', type: 'Treemap' },
+  swimlanes: { title: 'Support handoff', type: 'Swimlanes' },
+  eventModeling: { title: 'Cart events', type: 'Event modeling' },
+  venn: { title: 'Team capabilities', type: 'Venn diagram' },
+  ishikawa: { title: 'Delivery causes', type: 'Ishikawa' },
+  wardley: { title: 'Product value chain', type: 'Wardley map' },
+  cynefin: { title: 'Decision domains', type: 'Cynefin' },
+  treeView: { title: 'Repository structure', type: 'Tree view' },
 };
+const templateSearch = ref('');
+const visibleTemplates = computed(() => {
+  const query = templateSearch.value.trim().toLowerCase();
+  const entries = Object.entries(TEMPLATE_META) as [keyof typeof SAMPLES, { title: string; type: string }][];
+  return entries.filter(([, meta]) => !query || `${meta.title} ${meta.type}`.toLowerCase().includes(query));
+});
 
 const savedDiagrams = ref<{ id: number; name: string; type: string; code: string }[]>([]);
 const historySnapshots = ref<{ code: string; at: string }[]>([]);
@@ -323,7 +576,7 @@ async function loadSample(name: keyof typeof SAMPLES) {
 
 async function syncCodeToCanvas() {
   try {
-    const graph = await toPositioned(code.value);
+    const graph = await toPositioned(code.value, { layout: selectedLayout() });
     const idMap = new Map<string, number>();
     beginProgrammaticCanvas(); // this rebuild must NOT trigger canvas -> code
     canvasItems.value = graph.nodes.map((node) => {
@@ -616,14 +869,22 @@ onBeforeUnmount(() => {
               <p class="config-label">Layout engine</p>
               <p class="config-help">Swappable <code>LayoutEngine</code> — same diagram, different geometry.</p>
               <div class="seg">
-                <button v-for="opt in layoutOptions" :key="opt.id" :class="{ active: layoutChoice === opt.id }" @click="layoutChoice = opt.id" :title="opt.hint">{{ opt.label }}</button>
+                <button v-for="opt in layoutOptions" :key="opt.id" :class="{ active: layoutChoice === opt.id }" @click="setLayout(opt.id)" :title="opt.hint">{{ opt.label }}</button>
+              </div>
+            </div>
+            <div class="config-group">
+              <p class="config-label">Diagram look</p>
+              <p class="config-help">Switch between precise and hand-drawn rendering.</p>
+              <div class="seg">
+                <button :class="{ active: lookChoice === 'classic' }" @click="lookChoice = 'classic'">Classic</button>
+                <button :class="{ active: lookChoice === 'handDrawn' }" @click="lookChoice = 'handDrawn'">Hand-drawn</button>
               </div>
             </div>
             <div class="config-group">
               <p class="config-label">Theme</p>
               <p class="config-help">Typed design tokens passed to the renderer.</p>
               <div class="swatches">
-                <button v-for="(t, name) in THEMES" :key="name" :class="['swatch', { active: themeChoice === name }]" @click="themeChoice = name" :title="String(name)" :style="{ background: t.nodeFill, borderColor: t.nodeStroke }">
+                <button v-for="(t, name) in THEMES" :key="name" :class="['swatch', { active: themeChoice === name }]" @click="themeChoice = name" :title="String(name)" :style="{ background: t.nodeFill, borderColor: t.nodeStroke, color: t.nodeText }">
                   <span :style="{ background: t.nodeStroke }"></span>{{ name }}
                 </button>
               </div>
@@ -693,9 +954,9 @@ onBeforeUnmount(() => {
               <button class="clear-board" :disabled="!canvasItems.length" @click="clearCanvas">Clear</button>
             </div>
           </Transition>
-          <div class="canvas-wrap" @dragover.prevent @drop="dropComponent" @pointermove="moveItem" @pointerup="endMove" @pointercancel="endMove">
+          <div :class="['canvas-wrap', { 'hand-drawn': lookChoice === 'handDrawn' }]" :style="canvasThemeVars" @dragover.prevent @drop="dropComponent" @pointermove="moveItem" @pointerup="endMove" @pointercancel="endMove">
             <div class="canvas-grid"></div>
-            <MermaidDiagram ref="preview" :class="{ 'source-diagram-hidden': visualCanvas }" :code="code" :mode="mode" :zoom="zoom" :layout="layoutChoice" :theme="themeObject" />
+            <MermaidDiagram ref="preview" :class="{ 'source-diagram-hidden': visualCanvas }" :code="code" :mode="mode" :zoom="zoom" :layout="layoutChoice" :theme="themeObject" :look="lookChoice" />
             <div v-if="visualCanvas && !canvasItems.length" class="empty-canvas"><span>⊞</span><strong>Your canvas is ready</strong><small>Choose a shape from the Toolbar or sync from code.</small></div>
             <svg class="connection-layer" aria-hidden="true">
               <defs><marker id="canvas-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" /></marker></defs>
@@ -734,7 +995,8 @@ onBeforeUnmount(() => {
           </header>
 
           <div v-if="view === 'templates'" class="template-grid">
-            <button v-for="(meta, name) in TEMPLATE_META" :key="name" class="template-card" @click="openTemplate(name)">
+            <div class="template-tools"><input v-model="templateSearch" placeholder="Search all diagram types…" /><span>{{ visibleTemplates.length }} templates</span></div>
+            <button v-for="[name, meta] in visibleTemplates" :key="name" class="template-card" @click="openTemplate(name)">
               <div class="template-thumb"><MermaidDiagram :code="SAMPLES[name]" :theme="themeObject" /></div>
               <div class="template-meta"><strong>{{ meta.title }}</strong><span>{{ meta.type }}</span></div>
             </button>
@@ -812,4 +1074,7 @@ button { color: inherit; }
 @media(max-width:760px){.integration-grid{grid-template-columns:1fr 1fr}.integration-tools{flex-wrap:wrap}.integration-tools input{flex-basis:100%}}
 .file-input{display:none}.top-text-button{height:34px;border:1px solid #dae4e2;border-radius:8px;background:#fff;padding:0 10px;font-size:9px;font-weight:700;color:#527075;cursor:pointer}.top-text-button:hover{background:#f4f8f7}.export-menu{position:relative}.export-menu .share-button b{font-size:9px;margin-left:4px}.export-popover{position:absolute;z-index:30;right:0;top:41px;width:210px;background:#fff;border:1px solid #dce6e3;border-radius:12px;padding:6px;box-shadow:0 18px 45px rgba(22,57,54,.2);display:grid}.export-popover button{border:0;background:transparent;border-radius:8px;padding:8px;display:grid;grid-template-columns:28px 1fr;grid-template-rows:1fr 1fr;text-align:left;cursor:pointer}.export-popover button:hover{background:#f0f7f5}.export-popover button>span{grid-row:1/3;display:grid;place-items:center;width:24px;height:24px;border-radius:6px;background:#e8f3f0;color:#28766f}.export-popover strong{font-size:9px}.export-popover small{font-size:7px;color:#92a1a2}.history-block{display:grid;gap:5px;margin-top:10px;border-top:1px solid #e6ecea;padding-top:13px}.history-title{display:flex;align-items:center;justify-content:space-between;margin-bottom:3px}.history-title strong{font-size:10px}.history-title span{font-size:8px;color:#95a4a5}.history-row{display:grid;grid-template-columns:130px 1fr auto;gap:8px;align-items:center;border:0;border-radius:8px;background:#f7faf9;padding:8px;text-align:left;cursor:pointer}.history-row:hover{background:#edf5f3}.history-row span{font-size:8px;color:#5d777a}.history-row small{font:8px 'DM Mono',monospace;color:#8b9b9d;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.history-row b{font-size:8px;color:#28766f}
 .topbar{position:relative;z-index:40;overflow:visible}.studio{position:relative;z-index:1}.export-menu{z-index:45}.export-menu .share-button{min-width:104px;display:flex;align-items:center;justify-content:center;gap:5px}.export-menu .share-button b{display:inline-block;transition:transform .15s ease}.export-menu .share-button b.open{transform:rotate(180deg)}.export-popover{z-index:100;transform-origin:top right;animation:export-in .14s ease-out}@keyframes export-in{from{opacity:0;transform:translateY(-5px) scale(.97)}to{opacity:1;transform:none}}
+.canvas-wrap{background:var(--canvas-bg,#fafcfb)}.canvas-component{background:linear-gradient(145deg,var(--canvas-bg,#fff),var(--node-fill,#f0f8f6));border-color:var(--node-stroke,#4a9189);color:var(--node-text,#234d50)}.connection-line{stroke:var(--edge-stroke,#397f7a)}.connection-layer marker path{fill:var(--edge-stroke,#397f7a)}.connector-port{background:var(--node-stroke,#397f7a)!important;box-shadow:0 0 0 1px var(--node-stroke,#397f7a),0 2px 5px rgba(28,72,68,.2)!important}
+.template-tools{grid-column:1/-1;display:flex;align-items:center;gap:10px;position:sticky;top:-22px;z-index:4;background:#fff;padding:3px 0 10px}.template-tools input{flex:1;height:36px;border:1px solid #d8e3e0;border-radius:9px;padding:0 11px;font-size:10px;outline:none}.template-tools input:focus{border-color:#73aaa2;box-shadow:0 0 0 3px #e7f3f0}.template-tools span{font-size:9px;color:#819493;font-weight:700;white-space:nowrap}
+.canvas-wrap.hand-drawn .canvas-component{border-style:dashed;border-width:2px;transform:rotate(-.35deg);border-radius:12px 8px 13px 9px}.canvas-wrap.hand-drawn .canvas-component:nth-of-type(even){transform:rotate(.45deg)}.canvas-wrap.hand-drawn .connection-line{stroke-dasharray:2 1;filter:url(#none)}
 </style>
