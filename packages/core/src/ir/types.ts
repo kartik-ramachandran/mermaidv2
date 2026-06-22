@@ -23,7 +23,10 @@ export type NodeShape =
   // mindmap shapes
   | 'hexagon'
   | 'cloud'
-  | 'bang';
+  | 'bang'
+  // architecture shapes
+  | 'group'
+  | 'service';
 
 /** Semantic node, before layout. No coordinates. */
 export interface IRNode {
@@ -41,6 +44,8 @@ export interface IREdge {
   label?: string;
   /** 'arrow' | 'none' | ... — kept open for plugins. */
   arrow?: string;
+  /** Free-form bag for plugin-specific data (e.g. architecture port sides). */
+  data?: Record<string, unknown>;
 }
 
 /** Output of a diagram plugin's parse step. The layout engine consumes this. */

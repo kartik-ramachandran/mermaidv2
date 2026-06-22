@@ -25,6 +25,10 @@ export function renderSvg(ir: PositionedIR, theme: Theme = defaultTheme): string
 }
 
 function renderNode(n: PositionedNode, t: Theme): string {
+  // Architecture diagram: groups are containers, services are icon tiles.
+  if (n.shape === 'group') return archGroup(n, t);
+  if (n.shape === 'service') return archService(n, t);
+
   const cx = n.x + n.width / 2;
   const cy = n.y + n.height / 2;
   const isRound = n.shape === 'round' || n.shape === 'stadium' || n.shape === 'circle';
@@ -42,6 +46,29 @@ function renderNode(n: PositionedNode, t: Theme): string {
   const highlight = plainTop ? `<path d="M${n.x + 16},${n.y + 1.5} H${n.x + n.width - 16}" stroke="#fff" stroke-opacity=".72" stroke-linecap="round"/>` : '';
   const icon = n.data?.icon ? `<text x="${n.x + 11}" y="${cy}" font-size="${Math.max(11, t.fontSize - 1)}" dominant-baseline="central">${escapeXml(String(n.data.icon))}</text>` : '';
   return `<g filter="url(#nodeShadow)">${shape}${highlight}</g>${icon}<text x="${cx}" y="${cy}" fill="${t.nodeText}" font-weight="600" letter-spacing="-.18" text-anchor="middle" dominant-baseline="central">${escapeXml(n.label)}</text>`;
+}
+
+/** Architecture group: a dashed rounded container with an icon + title in the header. */
+function archGroup(n: PositionedNode, t: Theme): string {
+  const icon = n.data?.icon ? `${escapeXml(String(n.data.icon))} ` : '';
+  return (
+    `<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="14" ` +
+    `fill="${t.nodeStroke}" fill-opacity=".04" stroke="${t.nodeStroke}" stroke-opacity=".5" ` +
+    `stroke-width="${t.strokeWidth}" stroke-dasharray="5 5"/>` +
+    `<text x="${n.x + 14}" y="${n.y + 16}" fill="${t.nodeText}" font-size="${Math.max(11, t.fontSize - 1)}" font-weight="700" opacity=".75">${icon}${escapeXml(n.label)}</text>`
+  );
+}
+
+/** Architecture service: a tile with a big icon glyph above the label. */
+function archService(n: PositionedNode, t: Theme): string {
+  const cx = n.x + n.width / 2;
+  const iconSize = Math.min(26, n.height * 0.42);
+  const icon = n.data?.icon
+    ? `<text x="${cx}" y="${n.y + n.height * 0.4}" font-size="${iconSize}" text-anchor="middle" dominant-baseline="central">${escapeXml(String(n.data.icon))}</text>`
+    : '';
+  const box = `<rect x="${n.x}" y="${n.y}" width="${n.width}" height="${n.height}" rx="${Math.max(12, t.cornerRadius)}" fill="url(#node)" stroke="${t.nodeStroke}" stroke-opacity=".78" stroke-width="${t.strokeWidth}"/>`;
+  const label = `<text x="${cx}" y="${n.y + n.height - 13}" fill="${t.nodeText}" font-size="${Math.max(10, t.fontSize - 2)}" font-weight="600" text-anchor="middle" dominant-baseline="central">${escapeXml(n.label)}</text>`;
+  return `<g filter="url(#nodeShadow)">${box}</g>${icon}${label}`;
 }
 
 function diamond(n: PositionedNode, t: Theme): string {
@@ -93,7 +120,10 @@ function bang(n: PositionedNode, t: Theme): string {
 function renderEdge(e: PositionedEdge, t: Theme): string {
   if (e.points.length < 2) return '';
   const d = smoothPath(e.points);
-  const path = `<path d="${d}" fill="none" stroke="${t.edgeStroke}" stroke-opacity=".82" stroke-width="${Math.max(1.8, t.strokeWidth)}" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>`;
+  const { start, end } = arrowEnds(e.arrow);
+  const markers = `${start ? ` marker-start="url(#arrowStart)"` : ''}${end ? ` marker-end="url(#arrowEnd)"` : ''}`;
+  const dash = isDashedLink(e.arrow) ? ` stroke-dasharray="6 5"` : '';
+  const path = `<path d="${d}" fill="none" stroke="${t.edgeStroke}" stroke-opacity=".82" stroke-width="${Math.max(1.8, t.strokeWidth)}" stroke-linecap="round" stroke-linejoin="round"${dash}${markers}/>`;
   if (!e.label) return path;
   const mid = pathMidpoint(e.points);
   const labelWidth = Math.max(34, e.label.length * t.fontSize * .57 + 16);
@@ -139,8 +169,26 @@ function definitions(t: Theme): string {
     <linearGradient id="decisionNode" x1="0" y1="0" x2="1" y2="1"><stop stop-color="${t.background}"/><stop offset=".55" stop-color="${t.nodeFill}"/><stop offset="1" stop-color="${t.nodeStroke}" stop-opacity=".16"/></linearGradient>
     <filter id="nodeShadow" x="-30%" y="-40%" width="160%" height="190%"><feDropShadow dx="0" dy="5" stdDeviation="6" flood-color="${t.nodeStroke}" flood-opacity=".14"/></filter>
     <filter id="labelShadow" x="-30%" y="-80%" width="160%" height="260%"><feDropShadow dx="0" dy="2" stdDeviation="2" flood-color="${t.edgeStroke}" flood-opacity=".12"/></filter>
-    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1,1 L9,5 L1,9" fill="none" stroke="${t.edgeStroke}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></marker>
+    <marker id="arrowEnd" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1,1 L9,5 L1,9" fill="none" stroke="${t.edgeStroke}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></marker>
+    <marker id="arrowStart" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M9,1 L1,5 L9,9" fill="none" stroke="${t.edgeStroke}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></marker>
   </defs>`;
+}
+
+/**
+ * Mermaid-strict arrowheads from the edge operator stored in `edge.arrow`:
+ *   '--'        -> no heads        '-->'  -> head at target
+ *   '<--'       -> head at source  '<-->' -> heads at both ends
+ * Legacy keyword 'arrow'/'dashed' (flowchart/sequence/state) means a target head.
+ */
+function arrowEnds(arrow?: string): { start: boolean; end: boolean } {
+  if (!arrow || arrow === 'none') return { start: false, end: false };
+  if (arrow === 'arrow' || arrow === 'dashed') return { start: false, end: true };
+  return { start: arrow.startsWith('<'), end: arrow.endsWith('>') };
+}
+
+/** Dotted/dashed link: sequence replies ('dashed') and class `..>` / `..|>` operators. */
+function isDashedLink(arrow?: string): boolean {
+  return arrow === 'dashed' || (arrow?.includes('..') ?? false);
 }
 
 function escapeXml(s: string): string {

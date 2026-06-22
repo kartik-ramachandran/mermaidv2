@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Mermaid v2 — CDN embed demo</title>
+    <style>
+      body { font-family: ui-sans-serif, system-ui, sans-serif; max-width: 900px; margin: 32px auto; color: #1e293b; }
+      h1 { font-size: 20px; }
+      .mermaid { margin: 18px 0; }
+      code { background: #f1f5f9; padding: 2px 5px; border-radius: 4px; }
+    </style>
+  </head>
+  <body>
+    <h1>Mermaid v2 — one &lt;script&gt; tag, auto-rendered</h1>
+    <p>Each <code>.mermaid</code> block below is replaced with SVG on load by <code>mermaid2.min.js</code>.</p>
+
+    <pre class="mermaid">
+flowchart LR
+  A[Write .mermaid] --> B{Script loaded?}
+  B -->|yes| C(Auto-rendered)
+  B -->|no| D(Plain text)
+</pre>
+
+    <pre class="mermaid">
+mindmap
+  root((Embed))
+    No build step
+    Just a script tag
+    Works offline
+</pre>
+
+    <script src="./dist/mermaid2.min.js"></script>
+  </body>
+</html>

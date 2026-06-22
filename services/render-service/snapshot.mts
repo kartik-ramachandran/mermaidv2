@@ -51,3 +51,18 @@ for (const [name, svg] of items) {
   writeFileSync(`${out}/${name}.png`, png);
   console.log(`${name} ${m[1]}x${m[2]} -> ${name}.png (${png.length} bytes)`);
 }
+
+const arch = `architecture-beta
+  group api(cloud)[Public API]
+  service web(internet)[Web App] in api
+  service gateway(server)[Gateway] in api
+  service db(database)[Database] in api
+  service disk(disk)[Storage] in api
+  web:R --> L:gateway
+  gateway:B --> T:db
+  db:R -- L:disk`;
+const archSvg = await engine.render(arch);
+const am = /width="(\d+)" height="(\d+)"/.exec(archSvg)!;
+writeFileSync(`${out}/architecture.svg`, archSvg);
+writeFileSync(`${out}/architecture.png`, new Resvg(archSvg, { fitTo: { mode: 'zoom', value: 2 }, font: { loadSystemFonts: true } }).render().asPng());
+console.log(`architecture ${am[1]}x${am[2]} -> architecture.png`);

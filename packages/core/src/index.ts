@@ -8,6 +8,9 @@
 import { flowchartPlugin } from './diagrams/flowchart/index.js';
 import { sequencePlugin } from './diagrams/sequence/index.js';
 import { mindmapPlugin } from './diagrams/mindmap/index.js';
+import { classPlugin } from './diagrams/class/index.js';
+import { statePlugin } from './diagrams/state/index.js';
+import { architecturePlugin } from './diagrams/architecture/index.js';
 import type { DiagramIR, PositionedIR } from './ir/types.js';
 import { LayeredLayout } from './layout/layered.js';
 import type { LayoutEngine, LayoutOptions } from './layout/engine.js';
@@ -23,15 +26,26 @@ export { PluginRegistry } from './plugin/registry.js';
 export { LayeredLayout } from './layout/layered.js';
 export { SequenceLayout } from './layout/sequence.js';
 export { MindmapLayout } from './layout/mindmap.js';
+export { ArchitectureLayout } from './layout/architecture.js';
 export { ElkLayout } from './layout/elk.js';
 export { renderSvg } from './render/svg.js';
 export { defaultTheme, type Theme } from './render/theme.js';
 export { flowchartPlugin } from './diagrams/flowchart/index.js';
 export { sequencePlugin } from './diagrams/sequence/index.js';
 export { mindmapPlugin } from './diagrams/mindmap/index.js';
+export { classPlugin } from './diagrams/class/index.js';
+export { statePlugin } from './diagrams/state/index.js';
+export { architecturePlugin } from './diagrams/architecture/index.js';
 export { serialize, serializeFlowchart } from './serialize.js';
 
-const DEFAULT_PLUGINS: DiagramPlugin[] = [flowchartPlugin, sequencePlugin, mindmapPlugin];
+const DEFAULT_PLUGINS: DiagramPlugin[] = [
+  flowchartPlugin,
+  sequencePlugin,
+  mindmapPlugin,
+  classPlugin,
+  statePlugin,
+  architecturePlugin,
+];
 
 export interface RenderOptions {
   layout?: LayoutEngine;

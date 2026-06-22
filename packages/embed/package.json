@@ -1,0 +1,17 @@
+{
+  "name": "@mermaid2/embed",
+  "version": "0.0.0",
+  "type": "module",
+  "private": true,
+  "description": "CDN/UMD drop-in: one <script> tag auto-renders .mermaid blocks on a page.",
+  "scripts": {
+    "build": "esbuild src/embed.ts --bundle --format=iife --minify --outfile=dist/mermaid2.min.js"
+  },
+  "dependencies": {
+    "@mermaid2/core": "workspace:*"
+  },
+  "devDependencies": {
+    "esbuild": "^0.21.5",
+    "typescript": "^5.5.0"
+  }
+}

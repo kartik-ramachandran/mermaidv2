@@ -1,0 +1,23 @@
+{
+  "name": "@mermaid2/cli",
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Headless CLI: render a Mermaid v2 .mmd file to .svg or .png.",
+  "bin": {
+    "mermaid2": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "esbuild src/cli.ts --bundle --platform=node --format=esm --external:@resvg/resvg-js --banner:js=\"#!/usr/bin/env node\" --outfile=dist/cli.js",
+    "dev": "tsx src/cli.ts"
+  },
+  "dependencies": {
+    "@mermaid2/core": "workspace:*",
+    "@resvg/resvg-js": "^2.6.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.21.5",
+    "tsx": "^4.16.0",
+    "typescript": "^5.5.0"
+  }
+}

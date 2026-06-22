@@ -1,0 +1,49 @@
+# Full stack: Node render-service (the engine) + .NET product API.
+#
+#   docker compose up --build                 # API :5080, render-service :5191, AI in mock mode
+#   AI_MOCK=0 AI_API_KEY=sk-... docker compose up --build      # use a cloud provider (key held by the backend)
+#   docker compose --profile ai up --build    # also run a self-hosted Ollama (see notes below)
+#
+# Self-hosted AI: the key/config lives on the render-service (env below), so the
+# browser never needs it — the Config tab's "Backend default" preset uses these.
+services:
+  render-service:
+    build:
+      context: .
+      dockerfile: services/render-service/Dockerfile
+    ports:
+      - "5191:5191"
+    environment:
+      - PORT=5191
+      # AI assist. Defaults to mock so it runs with no provider. Examples:
+      #   cloud:  AI_MOCK=0  AI_BASE_URL=https://api.openai.com/v1  AI_MODEL=gpt-4o-mini  AI_API_KEY=sk-...
+      #   ollama: AI_MOCK=0  AI_BASE_URL=http://ollama:11434/v1     AI_MODEL=llama3.1   (with --profile ai)
+      - AI_MOCK=${AI_MOCK:-1}
+      - AI_BASE_URL=${AI_BASE_URL:-}
+      - AI_MODEL=${AI_MODEL:-}
+      - AI_API_KEY=${AI_API_KEY:-}
+
+  api:
+    build:
+      context: .
+      dockerfile: dotnet/Mermaid2.Api/Dockerfile
+    ports:
+      - "5080:5080"
+    environment:
+      - RenderService__BaseUrl=http://render-service:5191
+    depends_on:
+      - render-service
+
+  # Optional fully self-hosted AI (no cloud, no key). Enable with: --profile ai
+  # First run pulls a model:  docker compose exec ollama ollama pull llama3.1
+  # Then point the backend at it: AI_MOCK=0 AI_BASE_URL=http://ollama:11434/v1 AI_MODEL=llama3.1
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["ai"]
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-models:/root/.ollama
+
+volumes:
+  ollama-models:

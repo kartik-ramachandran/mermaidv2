@@ -114,15 +114,17 @@ class FlowchartInterpreter extends BaseVisitor {
   statement(ctx: any): void {
     let prev: string = this.visit(ctx.nodeRef[0]);
     (ctx.segment ?? []).forEach((seg: CstNode) => {
-      const { id, label } = this.visit(seg) as { id: string; label?: string };
-      this.edges.push({ from: prev, to: id, label, arrow: 'arrow' });
+      const { id, label, arrow } = this.visit(seg) as { id: string; label?: string; arrow: string };
+      this.edges.push({ from: prev, to: id, label, arrow });
       prev = id;
     });
   }
 
-  segment(ctx: any): { id: string; label?: string } {
+  segment(ctx: any): { id: string; label?: string; arrow: string } {
     const label = ctx.EdgeLabel ? stripWrap(ctx.EdgeLabel[0].image) : undefined;
-    return { id: this.visit(ctx.nodeRef[0]), label: label || undefined };
+    // Pass the operator through so the renderer honors `-->` (arrow) vs `---` (plain link).
+    const arrow = (ctx.Arrow?.[0] as IToken | undefined)?.image ?? '-->';
+    return { id: this.visit(ctx.nodeRef[0]), label: label || undefined, arrow };
   }
 
   nodeRef(ctx: any): string {

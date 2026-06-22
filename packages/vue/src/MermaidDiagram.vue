@@ -91,6 +91,42 @@ function normalizeCompatibilitySyntax(code: string) {
     }
     return output.join('\n');
   }
+  if (/^\s*venn-beta\b/.test(code)) {
+    const out = ['flowchart LR']; let u = 0;
+    for (const raw of code.split('\n').slice(1)) {
+      const line = raw.trim();
+      if (!line || line.startsWith('title')) continue;
+      const set = /^set\s+(\w+)/.exec(line);
+      if (set) { out.push(`${set[1]}((${set[1]}))`); continue; }
+      const union = /^union\s+([\w,]+)\s*\[?"?([^\]"]*)"?\]?/.exec(line);
+      if (union) { const id = `u${u++}`; out.push(`${id}([${JSON.stringify(union[2] || 'Union')}])`); for (const m of union[1].split(',')) out.push(`${m.trim()} --> ${id}`); }
+    }
+    return out.join('\n');
+  }
+  if (/^\s*ishikawa-beta\b/.test(code)) {
+    const out = ['flowchart LR']; let effectId = ''; let cat = ''; let ci = 0; let li = 0;
+    for (const raw of code.split('\n').slice(1)) {
+      if (!raw.trim()) continue;
+      const depth = Math.floor((raw.length - raw.trimStart().length) / 2);
+      const label = raw.trim();
+      if (depth === 0 || !effectId) { effectId = 'effect'; out.push(`effect[${JSON.stringify(label)}]`); }
+      else if (depth === 1) { cat = `c${ci++}`; out.push(`${cat}[${JSON.stringify(label)}]`, `${cat} --> ${effectId}`); }
+      else { const leaf = `l${li++}`; out.push(`${leaf}[${JSON.stringify(label)}]`); if (cat) out.push(`${leaf} --> ${cat}`); }
+    }
+    return out.join('\n');
+  }
+  if (/^\s*wardley-beta\b/.test(code)) {
+    const out = ['flowchart TB']; const id = (s: string) => s.trim().replace(/\s+/g, '_');
+    for (const raw of code.split('\n').slice(1)) {
+      const line = raw.trim();
+      if (!line || line.startsWith('title')) continue;
+      const node = /^(?:anchor|component)\s+([\w ]+?)\s*\[/.exec(line);
+      if (node) { out.push(`${id(node[1])}[${JSON.stringify(node[1].trim())}]`); continue; }
+      const edge = /^([\w ]+?)\s*->\s*([\w ]+)$/.exec(line);
+      if (edge) out.push(`${id(edge[1])} --> ${id(edge[2])}`);
+    }
+    return out.join('\n');
+  }
   if (!/^\s*zenuml\b/.test(code)) return code;
   const lines = code.split('\n').slice(1);
   const participants: string[] = [];

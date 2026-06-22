@@ -28,7 +28,7 @@ describe('flowchart vertical slice', () => {
     const svg = await engine.render(SAMPLE);
     expect(svg.startsWith('<svg')).toBe(true);
     expect(svg).toContain('<polygon'); // the {Choice} diamond
-    expect(svg).toContain('marker-end="url(#arrow)"');
+    expect(svg).toContain('marker-end="url(#arrowEnd)"');
     expect(svg).toContain('yes'); // edge label
   });
 

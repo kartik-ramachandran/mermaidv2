@@ -52,13 +52,15 @@ const server = createServer(async (req, res) => {
   // AI assist: NL -> Mermaid. The model only PROPOSES text; we validate/render it
   // through the deterministic engine so the IR stays the source of truth.
   if (req.method === 'POST' && req.url === '/ai/generate') {
-    const { prompt, currentCode } = await readJson(req);
+    const { prompt, currentCode, provider } = await readJson(req);
     if (typeof prompt !== 'string' || !prompt.trim()) {
       return json(res, 400, { error: 'Body must be { prompt: string }' });
     }
     let raw: string;
     try {
-      raw = await aiGenerate(prompt, currentCode);
+      // `provider` is the optional per-user override from the Config tab; the
+      // backend env (incl. a self-hosted API key) is used for any omitted field.
+      raw = await aiGenerate(prompt, currentCode, provider);
     } catch (err) {
       return json(res, 502, {
         error: (err as Error).message,

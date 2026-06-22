@@ -20,6 +20,27 @@ export const aiConfig = {
   mock: process.env.AI_MOCK === '1',
 };
 
+/** Per-request override sent from the Config tab. Any field omitted falls back to env. */
+export interface AiOverride {
+  baseUrl?: string;
+  model?: string;
+  apiKey?: string;
+}
+
+/**
+ * Effective config for a request: UI override wins per-field, otherwise the
+ * backend env value. Crucially the API key falls back to the backend's env key,
+ * so a self-hosted deployment can hold the secret and the UI need not send one.
+ */
+function resolve(override?: AiOverride) {
+  const baseUrl = override?.baseUrl?.trim() || aiConfig.baseUrl;
+  const model = override?.model?.trim() || aiConfig.model;
+  const apiKey = override?.apiKey?.trim() || aiConfig.apiKey;
+  // An explicit UI base URL means "go live" even if the backend defaulted to mock.
+  const mock = aiConfig.mock && !override?.baseUrl?.trim();
+  return { baseUrl, model, apiKey, mock };
+}
+
 export function aiStatus() {
   return {
     mode: aiConfig.mock ? 'mock' : 'live',
@@ -38,8 +59,9 @@ const SYSTEM_PROMPT = [
   'Output ONLY the diagram inside a single ```mermaid fenced code block. No explanation.',
 ].join('\n');
 
-export async function aiGenerate(prompt: string, currentCode?: string): Promise<string> {
-  if (aiConfig.mock) return mockDiagram(prompt);
+export async function aiGenerate(prompt: string, currentCode?: string, override?: AiOverride): Promise<string> {
+  const cfg = resolve(override);
+  if (cfg.mock) return mockDiagram(prompt);
 
   const messages = [
     { role: 'system', content: SYSTEM_PROMPT },
@@ -49,13 +71,13 @@ export async function aiGenerate(prompt: string, currentCode?: string): Promise<
     { role: 'user', content: prompt },
   ];
 
-  const res = await fetch(`${aiConfig.baseUrl}/chat/completions`, {
+  const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
-      ...(aiConfig.apiKey ? { authorization: `Bearer ${aiConfig.apiKey}` } : {}),
+      ...(cfg.apiKey ? { authorization: `Bearer ${cfg.apiKey}` } : {}),
     },
-    body: JSON.stringify({ model: aiConfig.model, temperature: 0.2, messages }),
+    body: JSON.stringify({ model: cfg.model, temperature: 0.2, messages }),
   });
 
   if (!res.ok) {

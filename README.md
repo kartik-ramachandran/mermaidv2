@@ -116,3 +116,40 @@ Integration/API discovery:
 | `GET /api/integrations` | Product integration metadata from the .NET API |
 | `POST /api/diagrams/validate` | Validation proxy through the .NET product tier |
 | `POST /api/ai/generate` | AI generation proxy through the .NET product tier |
+
+## Diagram types
+
+Five plugins ship by default, registered in `packages/core/src/index.ts`:
+
+| Type | Header | Notes |
+| --- | --- | --- |
+| `flowchart` | `flowchart TD` / `graph LR` | Chevrotain grammar; Layered or ELK layout |
+| `sequence` | `sequenceDiagram` | time-ordered `SequenceLayout`, lifeline decorations |
+| `mindmap` | `mindmap` | indentation tree; all 7 shapes, `::icon()`, `:::class`, markdown |
+| `class` | `classDiagram` | classes + members + typed relationships |
+| `state` | `stateDiagram-v2` | states + transitions, `[*]` pseudo-states |
+| `architecture` | `architecture-beta` | groups + iconed services + port-routed (L/R/T/B) edges |
+
+## Deployment & tooling
+
+Four ways to run the engine, all over the same DOM-free core:
+
+| Surface | How | Where |
+| --- | --- | --- |
+| **CLI** | `mermaid2 render diagram.mmd -o out.svg` (or `.png`, `--layout elk`, `-` for stdin) | `packages/cli` (esbuild-bundled bin) |
+| **CDN embed** | one `<script src="mermaid2.min.js">` auto-renders every `.mermaid` block | `packages/embed` (IIFE; see `demo.html`) |
+| **Render service** | `POST /render`, `/validate`, `/ai/generate`, `GET /capabilities` | `services/render-service` |
+| **Docker** | `docker compose up --build` → API on :5080, render-service on :5191 | `docker-compose.yml` + per-service `Dockerfile`s |
+| **npm / Vue** | `import { render } from '@mermaid2/core'` or `<MermaidDiagram>` | `packages/core`, `packages/vue` |
+
+### AI assist (provider-agnostic)
+
+`POST /ai/generate` talks the OpenAI-compatible Chat Completions API — works with OpenAI,
+OpenRouter, LM Studio, vLLM, and local **Ollama** — configured by `AI_BASE_URL` / `AI_MODEL` /
+`AI_API_KEY`, or `AI_MOCK=1` for an offline stub. The model only *proposes* Mermaid text; the engine
+validates and renders it, so the IR stays the source of truth.
+
+### Draw → code
+
+The visual canvas serializes to Mermaid via `serialize(ir)` in `packages/core` — the deterministic
+inverse of the parser. No AI is involved in drawing-to-code; that round-trips through the same IR.
